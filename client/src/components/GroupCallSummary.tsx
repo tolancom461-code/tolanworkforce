@@ -11,15 +11,14 @@ const brands = {
   malqa: { ink: '#a2242b', accent: '#507716', shade: '#f5f5f4', rule: '#95c749' },
 };
 
-const tolanOrder = ['ألعاب', 'بنات', 'سودانيين', 'نظافة', 'أخرى'];
+const tolanOrder = ['سودانيين', 'بنات', 'سليمانالعاب', 'مامونالعاب',
+  'سليماننظافة', 'ماموننظافة', 'فاستنظافةرجال', 'فاستنظافةبنات'];
 
-function tolanCategory(row: Row) {
-  const name = row.name.replace(/[أإآ]/g, 'ا').replace(/[ـ\u064b-\u065f]/g, '');
-  // Count "فاست نظافة بنات" only under cleaning.
-  return /نظاف[ةه]/.test(name) ? 'نظافة'
-    : name.includes('العاب') ? 'ألعاب'
-    : name.includes('بنات') ? 'بنات'
-    : name.includes('سوداني') ? 'سودانيين' : 'أخرى';
+function tolanRank(row: Row) {
+  const name = row.name.replace(/[أإآ]/g, 'ا').replace(/[ـ\u064b-\u065f\s–—-]/g, '')
+    .replace(/^مجموعة/, '').replace(/^ال/, '').replace('نظافه', 'نظافة');
+  const index = tolanOrder.indexOf(name);
+  return index < 0 ? tolanOrder.length : index;
 }
 
 function presentRows(rows: Row[]) {
@@ -27,17 +26,17 @@ function presentRows(rows: Row[]) {
 }
 
 function orderTolanRows(rows: Row[]) {
-  return presentRows(rows).sort((a, b) => tolanOrder.indexOf(tolanCategory(a)) - tolanOrder.indexOf(tolanCategory(b)));
+  return presentRows(rows).sort((a, b) => tolanRank(a) - tolanRank(b));
 }
 
 function groupCallCategories(brand: GroupCallRoleCenter, rows: Row[]) {
   if (brand !== 'tolan') return [];
-  const counts = new Map<string, number>();
+  const categories = [{ name: 'ألعاب', count: 0 }, { name: 'نظافة', count: 0 }];
   for (const row of rows) {
-    const category = tolanCategory(row);
-    counts.set(category, (counts.get(category) ?? 0) + row.count);
+    const rank = tolanRank(row);
+    if (rank < tolanOrder.length) categories[rank < 4 ? 0 : 1].count += row.count;
   }
-  return Array.from(counts, ([name, count]) => ({ name, count }));
+  return categories;
 }
 
 function clock(value: string | null) {
@@ -47,7 +46,7 @@ function clock(value: string | null) {
 }
 
 // Draw once at print resolution. The preview and downloaded file use the same PNG.
-export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[]) {
+export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[], ridesTime = '', gateTime = '') {
   const logo = new Image();
   logo.src = `/call-${brand}.jpg`;
   await Promise.all([logo.decode(), document.fonts.ready]);
@@ -58,7 +57,7 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   const stripTop = tableEnd + 20;
   const categories = groupCallCategories(brand, rows);
   const bottom = categories.length ? stripTop + 58 : tableEnd;
-  const height = bottom + 118;
+  const height = bottom + (brand === 'tolan' ? 184 : 118);
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.ceil(1200 * scale);
   canvas.height = Math.ceil(height * scale);
@@ -121,12 +120,25 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   label('إجمالي العمال', 676, bottom + 51, 180, 24, palette.ink, true);
   label(String(total), 490, bottom + 51, 145, 31, palette.accent, true);
   for (const offset of [18, 23, 82]) rect(414, bottom + offset, 152, 2, '#212121');
+  if (brand === 'tolan') {
+    const y = bottom + 100;
+    rect(32, y, 1136, 58, palette.ink);
+    for (const [left, title, value] of [
+      [600, 'وقت إغلاق الألعاب', ridesTime],
+      [32, 'وقت إغلاق البوابة الرئيسية', gateTime],
+    ] as const) {
+      rect(left + 1, y + 1, 567, 56, palette.shade);
+      label(title, left + 390, y + 29, 330, 24, palette.ink, true);
+      label(clock(value), left + 110, y + 29, 190, 27, palette.accent, true);
+    }
+  }
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG unavailable')), 'image/png'));
 }
 
-export function GroupCallSummary({ workDate, costCenterId, brand }: {
+export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gateTime }: {
   workDate: string; costCenterId: number; brand: GroupCallRoleCenter;
+  ridesTime?: string; gateTime?: string;
 }) {
   const { t } = useLanguage();
   const copy = t.groupCallTimesPage;
@@ -135,7 +147,7 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
       select: brand === 'tolan' ? orderTolanRows : presentRows });
   // A different supervisor may have viewed this center and date on the same device.
   const rows = query.isFetchedAfterMount ? query.data : undefined;
-  const [preview, setPreview] = useState<{ rows: Row[]; url: string }>();
+  const [preview, setPreview] = useState<{ rows: Row[]; url: string; ridesTime?: string; gateTime?: string }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -143,22 +155,23 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
     let active = true;
     let url: string | undefined;
     setFailed(false);
-    summaryImage(brand, workDate, rows).then(blob => {
+    summaryImage(brand, workDate, rows, ridesTime, gateTime).then(blob => {
       if (!active) return;
       url = URL.createObjectURL(blob);
-      setPreview({ rows, url });
+      setPreview({ rows, url, ridesTime, gateTime });
     }).catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [brand, workDate, rows, attempt]);
+  }, [brand, workDate, rows, ridesTime, gateTime, attempt]);
   if (query.isError || failed) return <div className="space-y-3 text-center">
     <p role="alert">{copy.summaryError}</p>
     <Button variant="outline" onClick={() => query.isError ? void query.refetch() : setAttempt(n => n + 1)}>{copy.retry}</Button>
   </div>;
   if (rows && !rows.length) return <p className="text-center">{copy.emptySummary}</p>;
-  if (!preview || preview.rows !== rows) return <p role="status">{copy.loadingGroups}</p>;
+  if (!preview || preview.rows !== rows || preview.ridesTime !== ridesTime || preview.gateTime !== gateTime)
+    return <p role="status">{copy.loadingGroups}</p>;
   return <div className="space-y-3">
     <div className="flex justify-end">
       <Button asChild><a download={`${brand}-${workDate}.png`} href={preview.url}><Download />{copy.downloadSummary}</a></Button>
@@ -173,6 +186,10 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
         {groupCallCategories(brand, rows).map(({ name, count }) =>
           <tr key={name}><th>{name}</th><td>{count}</td><td /></tr>)}
         <tr><th>إجمالي العمال</th><td>{rows.reduce((sum, row) => sum + row.count, 0)}</td><td /></tr>
+        {brand === 'tolan' && <>
+          <tr><th>وقت إغلاق الألعاب</th><td colSpan={2}>{clock(ridesTime || null)}</td></tr>
+          <tr><th>وقت إغلاق البوابة الرئيسية</th><td colSpan={2}>{clock(gateTime || null)}</td></tr>
+        </>}
       </tfoot>
     </table>
   </div>;

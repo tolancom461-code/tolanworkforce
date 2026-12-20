@@ -95,7 +95,7 @@ export default function GroupCallTimes() {
   const closingType = !selectedCenter ? null
     : isGroupCallCenterAllowed('supervisor_tolan', selectedCenter) ? 'games_closed'
     : isGroupCallCenterAllowed('supervisor_malqa', selectedCenter) ? 'restaurants_closed' : null;
-  const closingLabel = closingType === 'games_closed' ? copy.parkClosing : copy.shopsClosing;
+  const closingLabel = copy.shopsClosing;
   const canRecordClosingTime = userRole === 'super_admin'
     || (closingType === 'games_closed' && userRole === 'supervisor_tolan')
     || (closingType === 'restaurants_closed' && userRole === 'supervisor_malqa');
@@ -135,8 +135,11 @@ export default function GroupCallTimes() {
 
   const management = trpc.restaurants.groupCallTimeManagement.useQuery(
     { workDate, costCenterId: selectedCenterId },
-    { enabled: contextReady, retry: false },
+    { enabled: contextReady, retry: false,
+      refetchInterval: activeTab === 'summary' && closingType === 'games_closed' ? 30000 : false },
   );
+  const savedClosingTime = (type: TolanClosingType) => attendanceTimeInput(
+    management.data?.tolanClosingRecords?.find(record => record.eventType === type)?.eventAt);
   const history = trpc.restaurants.groupCallHistory.useQuery(
     { startDate: archiveStart, endDate: archiveEnd, costCenterId: selectedCenterId },
     { enabled: canViewArchive && activeTab === 'archive' && selectedCenterId > 0 && archiveDatesAllowed, retry: false },
@@ -251,7 +254,7 @@ export default function GroupCallTimes() {
   const closingEditingDisabled = contextSaving || management.isFetching || !contextReady
     || !management.data || management.isError || !canRecordClosingTime || !!closingRecord;
   const handleSaveClosing = () => {
-    if (closingEditingDisabled || !closingType || !validTime(closingTime)) return;
+    if (closingEditingDisabled || closingType !== 'restaurants_closed' || !validTime(closingTime)) return;
     if (!window.confirm(interpolate(copy.confirmClosing, { closing: closingLabel, date: workDate }))) return;
     saveClosing.mutate({ workDate, costCenterId: selectedCenterId, type: closingType, time: closingTime });
   };
@@ -372,7 +375,7 @@ export default function GroupCallTimes() {
           isPending={saveDepartures.isPending}
           onSave={draft => saveDepartures.mutate({ ...draft, workDate, costCenterId: selectedCenterId })}
         />}
-        {contextReady && closingType && !management.isLoading && !management.isError && management.data && <Card>
+        {contextReady && closingType === 'restaurants_closed' && !management.isLoading && !management.isError && management.data && <Card>
           <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />{closingLabel}<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
           <CardContent className="space-y-3 pt-6">
             <div className="flex flex-wrap items-end gap-4">
@@ -417,7 +420,12 @@ export default function GroupCallTimes() {
       </TabsContent>}
       {canViewSummary && <TabsContent value="summary" className="mt-4">
         {!closingType ? <p className="py-6 text-center text-muted-foreground">{copy.summaryCenter}</p>
+          : closingType === 'games_closed' && management.isError
+            ? <Button variant="outline" onClick={() => void management.refetch()}>{copy.summaryError} · {copy.retry}</Button>
+          : closingType === 'games_closed' && management.isLoading
+            ? <p role="status">{copy.loadingGroups}</p>
           : contextReady && activeTab === 'summary' && <GroupCallSummary key={`${user?.id}-${selectedCenterId}-${workDate}`}
+              ridesTime={savedClosingTime('rides_closed')} gateTime={savedClosingTime('main_gate_closed')}
               workDate={workDate} costCenterId={selectedCenterId} brand={closingType === 'games_closed' ? 'tolan' : 'malqa'} />}
       </TabsContent>}
     </Tabs>
