@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
+import { toast } from 'sonner';
+import { RIYADH_TIME_ZONE } from '@shared/attendance-time';
 import { Button } from '@/components/ui/button';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { trpc } from '@/lib/trpc';
@@ -45,8 +47,21 @@ function clock(value: string | null) {
   return `${Number(h) % 12 || 12}:${m} ${Number(h) < 12 ? 'AM' : 'PM'}`;
 }
 
-// Draw once at print resolution. The preview and downloaded file use the same PNG.
-export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[], ridesTime = '', gateTime = '') {
+const issueFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: RIYADH_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: 'numeric', minute: '2-digit', hour12: true,
+});
+
+function issueLabel(timestamp: number) {
+  const parts = issueFormatter.formatToParts(timestamp);
+  const part = (type: string) => parts.find(item => item.type === type)?.value;
+  return `${part('day')}/${part('month')}/${part('year')} – ${part('hour')}:${part('minute')} ${part('dayPeriod')?.toUpperCase()}`;
+}
+
+// Measure elapsed time since the server response independently of the device's wall clock.
+const syncClock = (timestamp: number) => ({ timestamp, received: performance.now() });
+
+export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[], issued: string, ridesTime = '', gateTime = '') {
   const logo = new Image();
   logo.src = `/call-${brand}.jpg`;
   await Promise.all([logo.decode(), document.fonts.ready]);
@@ -57,7 +72,8 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   const stripTop = tableEnd + 20;
   const categories = groupCallCategories(brand, rows);
   const bottom = categories.length ? stripTop + 58 : tableEnd;
-  const height = bottom + (brand === 'tolan' ? 184 : 118);
+  const footer = bottom + (brand === 'tolan' ? 176 : 102);
+  const height = footer + 50;
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.ceil(1200 * scale);
   canvas.height = Math.ceil(height * scale);
@@ -132,6 +148,17 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
       label(clock(value), left + 110, y + 29, 190, 27, palette.accent, true);
     }
   }
+  rect(32, footer, 1136, 1, palette.rule + '66');
+  const gray = '#666974';
+  const baseline = footer + 22;
+  ctx.textAlign = 'right';
+  const issuer = 'صادر عن';
+  label(issuer, 1168, baseline, 130, 15, gray);
+  const brandX = 1168 - ctx.measureText(issuer).width - 7;
+  label('TolanDailyWorkers', brandX, baseline, 180, 15, palette.ink);
+  ctx.textAlign = 'left';
+  label(issued, 32, baseline, 230, 15, gray);
+  label('تاريخ الإصدار:', 32 + ctx.measureText(issued).width + 7, baseline, 125, 15, gray);
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG unavailable')), 'image/png'));
 }
@@ -147,15 +174,22 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
       select: brand === 'tolan' ? orderTolanRows : presentRows });
   // A different supervisor may have viewed this center and date on the same device.
   const rows = query.isFetchedAfterMount ? query.data : undefined;
+  const serverClock = trpc.restaurants.groupCallSummaryClock.useQuery(undefined, {
+    select: syncClock, refetchOnMount: 'always', refetchOnWindowFocus: 'always',
+    refetchInterval: 60000, gcTime: 0, retry: 1,
+  });
+  const clockSample = serverClock.isFetchedAfterMount ? serverClock.data : undefined;
+  const previewTime = clockSample && issueLabel(clockSample.timestamp);
+  const [downloading, setDownloading] = useState(false);
   const [preview, setPreview] = useState<{ rows: Row[]; url: string; ridesTime?: string; gateTime?: string }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!rows?.length) return;
+    if (!rows?.length || !previewTime) return;
     let active = true;
     let url: string | undefined;
     setFailed(false);
-    summaryImage(brand, workDate, rows, ridesTime, gateTime).then(blob => {
+    summaryImage(brand, workDate, rows, previewTime, ridesTime, gateTime).then(blob => {
       if (!active) return;
       url = URL.createObjectURL(blob);
       setPreview({ rows, url, ridesTime, gateTime });
@@ -164,17 +198,40 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [brand, workDate, rows, ridesTime, gateTime, attempt]);
-  if (query.isError || failed) return <div className="space-y-3 text-center">
+  }, [brand, workDate, rows, ridesTime, gateTime, previewTime, attempt]);
+  async function download() {
+    if (!clockSample || !rows || downloading) return;
+    const issued = issueLabel(clockSample.timestamp + (performance.now() - clockSample.received));
+    setDownloading(true);
+    try {
+      const blob = await summaryImage(brand, workDate, rows, issued, ridesTime, gateTime);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `${brand}-${workDate}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    } catch {
+      toast.error(copy.summaryError);
+    } finally {
+      setDownloading(false);
+    }
+  }
+  if (query.isError || serverClock.isError || failed) return <div className="space-y-3 text-center">
     <p role="alert">{copy.summaryError}</p>
-    <Button variant="outline" onClick={() => query.isError ? void query.refetch() : setAttempt(n => n + 1)}>{copy.retry}</Button>
+    <Button variant="outline" onClick={() => {
+      if (query.isError) void query.refetch();
+      if (serverClock.isError) void serverClock.refetch();
+      setAttempt(n => n + 1);
+    }}>{copy.retry}</Button>
   </div>;
   if (rows && !rows.length) return <p className="text-center">{copy.emptySummary}</p>;
   if (!preview || preview.rows !== rows || preview.ridesTime !== ridesTime || preview.gateTime !== gateTime)
     return <p role="status">{copy.loadingGroups}</p>;
   return <div className="space-y-3">
     <div className="flex justify-end">
-      <Button asChild><a download={`${brand}-${workDate}.png`} href={preview.url}><Download />{copy.downloadSummary}</a></Button>
+      <Button onClick={download} disabled={downloading || !clockSample}><Download />{copy.downloadSummary}</Button>
     </div>
     <div className="overflow-x-auto rounded-xl border bg-white shadow-sm">
       <img className="w-full min-w-[620px]" src={preview.url} alt={`${copy.summary} · ${copy[brand]} · ${workDate}`} />

@@ -446,6 +446,17 @@ const api = (role: string | null) => router({ restaurants: restaurantsRouter }).
 const { actorUserId: _actor, actorRole: _role, ...request } = input;
 
 describe('group-call management API', () => {
+  it.each(['super_admin', 'admin_affairs', 'supervisor_tolan', 'supervisor_malqa'])('provides server time for %s summary downloads', async role => {
+    const before = Date.now();
+    const timestamp = await api(role).groupCallSummaryClock();
+    expect(timestamp).toBeGreaterThanOrEqual(before);
+    expect(timestamp).toBeLessThanOrEqual(Date.now());
+  });
+
+  it.each([null, 'guard', 'restaurant_operations', 'live_attendance_viewer'])('restricts the summary clock for %s', async role => {
+    await expect(api(role).groupCallSummaryClock()).rejects.toMatchObject({ code: role ? 'FORBIDDEN' : 'UNAUTHORIZED' });
+  });
+
   it.each(['super_admin', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'])('permits %s to save while deriving the actor on the server', async role => {
     await api(role).recordGroupCalls(request);
     expect(fixture.record).toHaveBeenCalledWith({ ...request, actorUserId: 7, actorRole: role });

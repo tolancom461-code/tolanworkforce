@@ -40,6 +40,10 @@ const groupOperationalTimesInput = z.object({
   // All users are now treated as Admin with full access.
   // Restaurants Management (ميزة التشغيل وتكاليف المطاعم)
 export const restaurantsRouter = router({
+    groupCallSummaryClock: protectedProcedure
+      .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa'))
+      .query(() => Date.now()),
+
     groupCallSummary: protectedProcedure
       .input(z.object({ workDate: callDate, costCenterId: z.number().int().positive() }).strict())
       .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa'))
