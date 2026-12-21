@@ -1,3 +1,4 @@
+import { reportClosings, reportEvents } from '../../shared/operationalReport';
 import {
   and,
   desc,
@@ -1408,7 +1409,7 @@ export async function getOperationalRecordsReport(params: {
   actorRole: string;
   costCenterId?: number;
   groupId?: number;
-  type?: FinalOperationalRecordType;
+  type?: typeof reportEvents[number];
 }) {
   const db = await getDb();
   if (!db) return [];
@@ -1422,14 +1423,14 @@ export async function getOperationalRecordsReport(params: {
     lte(operationalDayEvents.workDate, endDate),
     params.type
       ? eq(operationalDayEvents.eventType, params.type)
-      : inArray(operationalDayEvents.eventType, FINAL_OPERATIONAL_RECORD_TYPES),
+      : inArray(operationalDayEvents.eventType, [...reportEvents]),
   ];
 
   if (params.groupId) {
     conditions.push(
       or(
         eq(operationalDayEvents.groupId, params.groupId),
-        inArray(operationalDayEvents.eventType, ['games_closed', 'restaurants_closed'])
+        inArray(operationalDayEvents.eventType, [...reportClosings])
       )
     );
   }
@@ -1472,7 +1473,7 @@ export async function getOperationalRecordsReport(params: {
           and(
             eq(operationalDayEvents.costCenterId, centerId),
             or(
-              inArray(operationalDayEvents.eventType, ['games_closed', 'restaurants_closed']),
+              inArray(operationalDayEvents.eventType, [...reportClosings]),
               inArray(operationalDayEvents.groupId, allowedGroupIds)
             )
           )
@@ -1481,7 +1482,7 @@ export async function getOperationalRecordsReport(params: {
         centerVisibility.push(
           and(
             eq(operationalDayEvents.costCenterId, centerId),
-            inArray(operationalDayEvents.eventType, ['games_closed', 'restaurants_closed'])
+            inArray(operationalDayEvents.eventType, [...reportClosings])
           )
         );
       }

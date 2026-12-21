@@ -11,6 +11,7 @@ import { trpc } from '@/lib/trpc';
 import { useAuth } from '@/_core/hooks/useAuth';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { FileBarChart } from 'lucide-react';
+import { organizeOperationalReport } from '@shared/operationalReport';
 
 function formatTime(value?: string | null) {
   if (!value) return '-';
@@ -24,8 +25,7 @@ function formatTime(value?: string | null) {
 function recordTypeLabel(type: string) {
   if (type === 'group_called') return 'استدعاء مجموعة';
   if (type === 'emergency_called') return 'استدعاء طارئ';
-  if (type === 'games_closed') return 'إغلاق الألعاب';
-  if (type === 'restaurants_closed') return 'إغلاق المطاعم';
+  if (type === 'group_departure_agreed') return 'خروج متفق عليه';
   return type;
 }
 
@@ -84,18 +84,7 @@ export default function OperationalRecordsReport() {
     { enabled: !!startDate && !!endDate && startDate <= endDate }
   );
 
-  const closingRows = (rows || []).filter((row: any) => row.eventType === 'games_closed' || row.eventType === 'restaurants_closed');
-  const callRows = (rows || []).filter((row: any) => row.eventType === 'group_called' || row.eventType === 'emergency_called');
-  const closingByDate = useMemo(() => {
-    const byDate = new Map<string, { workDate: string; games: any[]; restaurants: any[] }>();
-    for (const row of closingRows) {
-      const current = byDate.get(row.workDate) || { workDate: row.workDate, games: [], restaurants: [] };
-      if (row.eventType === 'games_closed') current.games.push(row);
-      if (row.eventType === 'restaurants_closed') current.restaurants.push(row);
-      byDate.set(row.workDate, current);
-    }
-    return Array.from(byDate.values()).sort((a, b) => b.workDate.localeCompare(a.workDate));
-  }, [rows]);
+  const { calls: callRows, closings: closingByDate } = useMemo(() => organizeOperationalReport(rows ?? []), [rows]);
   const displayName = (value?: string | null) => value || '-';
   const formatClosingCell = (items: any[]) => {
     if (!items.length) return '-';
@@ -154,28 +143,30 @@ export default function OperationalRecordsReport() {
         <Tabs defaultValue="closing">
           <TabsList>
             <TabsTrigger value="closing">تقرير أوقات الإغلاق ({closingByDate.length})</TabsTrigger>
-            <TabsTrigger value="calls">تقرير الاستدعاءات ({callRows.length})</TabsTrigger>
+            <TabsTrigger value="calls">الاستدعاء والخروج ({callRows.length})</TabsTrigger>
           </TabsList>
 
           <TabsContent value="closing">
             <Card>
-              <CardHeader><CardTitle className="text-base">أوقات إغلاق الألعاب والمطاعم</CardTitle></CardHeader>
+              <CardHeader><CardTitle className="text-base">أوقات إغلاق الألعاب والبوابة الرئيسية والمحلات</CardTitle></CardHeader>
               <CardContent>
                 <Table>
                   <TableHeader><TableRow>
                     <TableHead>اليوم التشغيلي</TableHead>
                     <TableHead>إغلاق الألعاب — المركز — المسجل</TableHead>
-                    <TableHead>إغلاق المطاعم — المركز — المسجل</TableHead>
+                    <TableHead>إغلاق البوابة الرئيسية — المركز — المسجل</TableHead>
+                    <TableHead>إغلاق المحلات — المركز — المسجل</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>
                     {closingByDate.map((row) => (
                       <TableRow key={row.workDate}>
                         <TableCell className="font-medium">{row.workDate}</TableCell>
-                        <TableCell>{formatClosingCell(row.games)}</TableCell>
-                        <TableCell>{formatClosingCell(row.restaurants)}</TableCell>
+                        <TableCell>{formatClosingCell(row.rides_closed)}</TableCell>
+                        <TableCell>{formatClosingCell(row.main_gate_closed)}</TableCell>
+                        <TableCell>{formatClosingCell(row.restaurants_closed)}</TableCell>
                       </TableRow>
                     ))}
-                    {!isLoading && closingByDate.length === 0 && <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground py-8">لا توجد سجلات مطابقة.</TableCell></TableRow>}
+                    {!isLoading && closingByDate.length === 0 && <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground py-8">لا توجد سجلات مطابقة.</TableCell></TableRow>}
                   </TableBody>
                 </Table>
               </CardContent>
@@ -184,26 +175,30 @@ export default function OperationalRecordsReport() {
 
           <TabsContent value="calls">
             <Card>
-              <CardHeader><CardTitle className="text-base">استدعاءات المجموعات والاستدعاءات الطارئة</CardTitle></CardHeader>
+              <CardHeader><CardTitle className="text-base">استدعاءات المجموعات وأوقات الخروج المتفق عليها والاستدعاءات الطارئة</CardTitle></CardHeader>
               <CardContent>
                 <Table>
                   <TableHeader><TableRow>
                     <TableHead>اليوم</TableHead><TableHead>مركز التكلفة</TableHead><TableHead>النوع</TableHead>
                     <TableHead>المجموعة</TableHead><TableHead>العامل</TableHead><TableHead>وقت الاستدعاء</TableHead>
-                    <TableHead>السبب</TableHead><TableHead>سجله</TableHead>
+                    <TableHead>وقت الخروج المتفق عليه</TableHead>
+                    <TableHead>السبب</TableHead><TableHead>سجّل الاستدعاء</TableHead><TableHead>سجّل الخروج المتفق عليه</TableHead>
                   </TableRow></TableHeader>
                   <TableBody>
-                    {callRows.map((row: any) => (
+                    {callRows.map(({ row, departure }) => (
                       <TableRow key={row.id}>
                         <TableCell>{row.workDate}</TableCell><TableCell>{displayName(row.costCenterName)}</TableCell>
                         <TableCell><Badge variant="secondary">{recordTypeLabel(row.eventType)}</Badge></TableCell>
                         <TableCell>{displayName(row.groupName)}</TableCell>
                         <TableCell>{row.workerCode ? `${row.workerCode} — ${displayName(row.workerName)}` : '-'}</TableCell>
-                        <TableCell className="font-medium">{formatTime(row.eventAt)}</TableCell>
-                        <TableCell>{displayName(row.note)}</TableCell><TableCell>{displayName(row.actorName)}</TableCell>
+                        <TableCell className="font-medium">{row.eventType === 'group_departure_agreed' ? '-' : formatTime(row.eventAt)}</TableCell>
+                        <TableCell className="font-medium">{formatTime(departure?.eventAt)}</TableCell>
+                        <TableCell>{displayName(row.note)}</TableCell>
+                        <TableCell>{row.eventType === 'group_departure_agreed' ? '-' : displayName(row.actorName)}</TableCell>
+                        <TableCell>{displayName(departure?.actorName)}</TableCell>
                       </TableRow>
                     ))}
-                    {!isLoading && callRows.length === 0 && <TableRow><TableCell colSpan={8} className="text-center text-muted-foreground py-8">لا توجد سجلات مطابقة.</TableCell></TableRow>}
+                    {!isLoading && callRows.length === 0 && <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground py-8">لا توجد سجلات مطابقة.</TableCell></TableRow>}
                   </TableBody>
                 </Table>
               </CardContent>

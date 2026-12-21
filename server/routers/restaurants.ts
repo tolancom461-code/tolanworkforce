@@ -1,4 +1,5 @@
 import { COOKIE_NAME } from "@shared/const";
+import { reportEvents } from "../../shared/operationalReport";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import jwt from "jsonwebtoken";
@@ -228,7 +229,7 @@ export const restaurantsRouter = router({
         endDate: z.string(),
         costCenterId: z.number().optional(),
         groupId: z.number().optional(),
-        type: z.enum(['group_called', 'emergency_called', 'games_closed', 'restaurants_closed']).optional(),
+        type: z.enum(reportEvents).optional(),
       }))
       .use(requireRole('admin_affairs'))
       .query(async ({ input, ctx }) => {
