@@ -7,7 +7,7 @@ import { systemRouter } from "../_core/systemRouter";
 import { publicProcedure, protectedProcedure, adminProcedure, router, requireRole, requirePermissionFlag } from "../_core/trpc";
 import * as db from "../db";
 import { sql, and, eq, gte, desc } from "drizzle-orm";
-import { attendanceEvents, type UserRole } from "../../drizzle/schema";
+import { attendanceEvents, users, type UserRole } from "../../drizzle/schema";
 import { ROLE_PERMISSIONS, hasPageAccess, canApproveBatchAtStage, cannotSelfReview } from "../permissions";
 import { generateAttendanceExcel, generatePayrollExcel, type AttendanceReportRow, type PayrollReportRow } from "../excelExport";
 import { parseGroupsFromExcel, parseWorkersFromExcel, generateGroupsExcelTemplate, generateWorkersExcelTemplate, generateGroupsExcelExport, generateWorkersExcelExport } from "../excelImportExport";
@@ -18,6 +18,10 @@ import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 import path from "path";
 import { fileURLToPath } from "url";
+
+const summaryTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const summaryPeriod = z.object({ from: summaryTime, to: summaryTime })
+  .refine(period => period.from !== period.to, 'يجب أن يختلف وقت البداية عن النهاية');
 
   // User Management
 export const usersRouter = router({
@@ -208,6 +212,7 @@ export const usersRouter = router({
     assignOperationScope: protectedProcedure
       .input(z.object({
         userId: z.number(),
+        summaryPeriod: summaryPeriod.nullish(),
         scopes: z.array(z.object({
           costCenterId: z.number(),
           allGroups: z.boolean(),
@@ -221,18 +226,29 @@ export const usersRouter = router({
           throw new TRPCError({ code: 'FORBIDDEN', message: 'ليس لديك صلاحية تعيين نطاق مجموعات التشغيل' });
         }
 
-        const before = await db.getUserOperationScope(input.userId);
         const database = await db.getDb();
         if (!database) throw new Error('Database not available');
+        const before = await db.getUserOperationScope(input.userId);
         await database.transaction(async (tx: any) => {
+          let previousPeriod;
+          if (input.summaryPeriod !== undefined) {
+            const [previous] = await tx.select({ from: users.callSummaryFrom, to: users.callSummaryTo })
+              .from(users).where(eq(users.id, input.userId)).for('update');
+            if (!previous) throw new TRPCError({ code: 'NOT_FOUND' });
+            previousPeriod = previous.from && previous.to ? previous : null;
+            await tx.update(users).set({
+              callSummaryFrom: input.summaryPeriod?.from ?? null,
+              callSummaryTo: input.summaryPeriod?.to ?? null,
+            }).where(eq(users.id, input.userId));
+          }
           await db.assignUserOperationScope(input.userId, input.scopes, tx);
           await db.logAudit({
             userId: ctx.user!.id,
             action: 'ASSIGN_OPERATION_GROUP_SCOPE',
             tableName: 'users',
             recordId: input.userId,
-            oldValues: { scopes: before },
-            newValues: { scopes: input.scopes },
+            oldValues: { scopes: before, summaryPeriod: previousPeriod },
+            newValues: { scopes: input.scopes, summaryPeriod: input.summaryPeriod },
             tx,
           });
         });

@@ -49,6 +49,8 @@ export const restaurantsRouter = router({
       .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa'))
       .query(({ input, ctx }) => db.getGroupCallSummary({
         ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+        summaryPeriod: ctx.user.callSummaryFrom && ctx.user.callSummaryTo
+          ? { from: ctx.user.callSummaryFrom, to: ctx.user.callSummaryTo } : undefined,
       })),
 
     groupCallTimeManagement: protectedProcedure

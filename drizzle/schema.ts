@@ -1005,6 +1005,8 @@ export const userRoles = mysqlTable("user_roles", {
 });
 
 export const users = mysqlTable("users", {
+	callSummaryFrom: varchar("call_summary_from", { length: 5 }),
+	callSummaryTo: varchar("call_summary_to", { length: 5 }),
 	id: int().autoincrement().notNull(),
 	openId: varchar({ length: 64 }),
 	username: varchar({ length: 100 }).notNull(),

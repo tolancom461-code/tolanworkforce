@@ -1,4 +1,5 @@
 import DashboardLayout from "@/components/DashboardLayout";
+import { CallTimePicker } from "@/components/CallTimePicker";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -58,6 +59,9 @@ export default function Users() {
   const [isRoleDialogOpen, setIsRoleDialogOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<any>(null);
   const [selectedRole, setSelectedRole] = useState<string>("");
+  const [customPeriod, setCustomPeriod] = useState(false);
+  const [periodFrom, setPeriodFrom] = useState("");
+  const [periodTo, setPeriodTo] = useState("");
   const [selectedCostCenterIds, setSelectedCostCenterIds] = useState<number[]>([]);
   const [selectedGroupScopes, setSelectedGroupScopes] = useState<Record<number, { allGroups: boolean; groupIds: number[] }>>({});
   const [currentPage, setCurrentPage] = useState(1);
@@ -170,6 +174,9 @@ export default function Users() {
   const handleChangeRole = async (user: any) => {
     setSelectedUser(user);
     setSelectedRole(user.role || 'guard');
+    setCustomPeriod(Boolean(user.callSummaryFrom && user.callSummaryTo));
+    setPeriodFrom(user.callSummaryFrom ?? "");
+    setPeriodTo(user.callSummaryTo ?? "");
     setSelectedCostCenterIds([]);
     setSelectedGroupScopes({});
     setIsRoleDialogOpen(true);
@@ -195,6 +202,11 @@ export default function Users() {
 
   const handleSaveRole = async () => {
     if (!selectedUser || !selectedRole) return;
+    const usePeriod = selectedRole === 'supervisor_tolan' && customPeriod;
+    if (usePeriod && (!periodFrom || !periodTo || periodFrom === periodTo)) {
+      toast.error('حدد وقت بداية ونهاية مختلفين لفترة التشغيل');
+      return;
+    }
 
     if (scopedOperationsRoles.has(selectedRole) && selectedCostCenterIds.length === 0) {
       toast.error('يجب تعيين مركز تكلفة واحد على الأقل لموظف التشغيل');
@@ -228,6 +240,8 @@ export default function Users() {
       if (scopedOperationsRoles.has(selectedRole)) {
         await assignOperationScope.mutateAsync({
           userId: selectedUser.id,
+          summaryPeriod: selectedRole === 'supervisor_tolan'
+            ? (usePeriod ? { from: periodFrom, to: periodTo } : null) : undefined,
           scopes: selectedCostCenterIds.map((costCenterId) => {
             const scope = selectedGroupScopes[costCenterId] || { allGroups: true, groupIds: [] };
             return {
@@ -536,7 +550,7 @@ export default function Users() {
 
         {/* Role Change Dialog */}
         <Dialog open={isRoleDialogOpen} onOpenChange={setIsRoleDialogOpen}>
-          <DialogContent className="sm:max-w-[500px]">
+          <DialogContent className="sm:max-w-[500px] max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>تغيير دور المستخدم</DialogTitle>
               <DialogDescription>
@@ -566,6 +580,34 @@ export default function Users() {
               ))}
             </div>
 
+            {selectedRole === 'supervisor_tolan' && (
+              <div className="space-y-3 rounded-lg border p-3">
+                <Label htmlFor="summary-period">فترة التشغيل</Label>
+                <Select dir="rtl" value={customPeriod ? 'custom' : 'all'} onValueChange={value => setCustomPeriod(value === 'custom')}>
+                  <SelectTrigger id="summary-period"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">جميع الفترات</SelectItem>
+                    <SelectItem value="custom">فترة مخصصة</SelectItem>
+                  </SelectContent>
+                </Select>
+                {customPeriod && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="summary-from">من الساعة</Label>
+                      <CallTimePicker id="summary-from" value={periodFrom} onValueChange={setPeriodFrom} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="summary-to">إلى الساعة</Label>
+                      <CallTimePicker id="summary-to" value={periodTo} onValueChange={setPeriodTo} />
+                    </div>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  يطبق على ملخص الاستدعاء فقط.
+                  {customPeriod && ' يُحتسب دخول العامل من وقت البداية حتى ما قبل وقت النهاية بتوقيت الرياض.'}
+                </p>
+              </div>
+            )}
             {scopedOperationsRoles.has(selectedRole) && (
               <div className="space-y-4 rounded-lg border p-4">
                 <div>

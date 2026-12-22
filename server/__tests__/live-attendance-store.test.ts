@@ -8,6 +8,36 @@ vi.mock('../attendance-source-inbox/mysql-store', () => ({
 }));
 
 describe('live attendance workday source query', () => {
+  it('requires a new check-in for morning workers from 10 Riyadh through the workday end', async () => {
+    vi.stubEnv('ATTENDANCE_SOURCE_DB_CONFIRMED_NAME', 'test_attendance');
+    vi.stubEnv('BIOMETRIC_SOURCE_STREAM_ID', undefined);
+    const event = (resolved_worker_id: number, time: string, event_type = 'check_in', source = 'biometric') =>
+      ({ resolved_worker_id, event_iso: '2026-12-03T' + time + 'Z', event_type, source });
+    const connection = {
+      query: async () => [[{ db: 'test_attendance', directory: 1 }]],
+      execute: async () => [[
+        event(1, '05:00:00'), event(2, '05:00:00'), event(3, '05:00:00'),
+        event(4, '06:59:59.999999'), event(5, '07:00:00'), event(6, '08:00:00', 'check_out'),
+        event(1, '09:00:00', 'check_out'), event(2, '09:00:00', 'check_out'),
+        event(1, '10:00:00', 'break_in'), event(2, '12:00:00', 'check_in', 'qr'),
+        event(2, '18:00:00', 'check_out'), event(3, '21:30:00'),
+      ]],
+      release: vi.fn(),
+    };
+    try {
+      const pool = { getConnection: async () => connection } as unknown as Pool;
+      const period = (from: string, to: string) => readPresentWorkerIds(pool, '2026-12-03', { from, to });
+      expect(await period('10:00', '04:40')).toEqual([5, 2, 3]);
+      expect(await period('04:40', '10:00')).toEqual([1, 2, 3, 4]);
+      expect(await period('14:00', '23:00')).toEqual([2]);
+      expect(await period('15:00', '00:30')).toEqual([2]);
+      expect(await period('00:30', '04:40')).toEqual([3]);
+      expect(await readPresentWorkerIds(pool, '2026-12-03')).toEqual([1, 2, 3, 4, 5, 6]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('returns each resolved worker once for the operational summary without reading wages', async () => {
     vi.stubEnv('ATTENDANCE_SOURCE_DB_CONFIRMED_NAME', 'test_attendance');
     vi.stubEnv('BIOMETRIC_SOURCE_STREAM_ID', undefined);

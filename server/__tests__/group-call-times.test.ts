@@ -73,6 +73,7 @@ vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, record
 vi.mock('../notifications', () => ({ sendNotification: vi.fn() }));
 
 import { auditLog, groups, operationalDayEvents } from '../../drizzle/schema';
+import { readPresentWorkerIds } from '../live-attendance/mysql-store';
 import { getGroupCallSummary, createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls,
   recordGroupDepartures, recordTolanClosingTime } from '../db/operational-days';
 import { restaurantsRouter } from '../routers/restaurants';
@@ -114,6 +115,28 @@ beforeEach(() => {
 });
 
 describe('group call summary', () => {
+  it.each([1260001, 1380001, 7])('uses the saved period for any Tolan supervisor %i', async actorUserId => {
+    const summaryPeriod = { from: '14:00', to: '23:00' };
+    scopedRows();
+    fixture.state.queue.push([]);
+    await getGroupCallSummary({ ...input, actorUserId, summaryPeriod });
+    expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, summaryPeriod);
+  });
+
+  it('leaves all periods available without a saved filter even for the original supervisor', async () => {
+    scopedRows();
+    fixture.state.queue.push([]);
+    await getGroupCallSummary({ ...input, actorUserId: 1260001 });
+    expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, undefined);
+  });
+
+  it('ignores a stored period for Malqa', async () => {
+    scopedRows([], false, { id: 1, code: 'CC06', name: 'الملقا' });
+    fixture.state.queue.push([]);
+    await getGroupCallSummary({ ...input, actorRole: 'supervisor_malqa', summaryPeriod: { from: '10:00', to: '04:40' } });
+    expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, undefined);
+  });
+
   it('counts workers once using destination, daily assignment, dated source or official group', async () => {
     scopedRows([{ id: 11, at: '2026-12-10 01:09:00' }]);
     fixture.state.queue.push([

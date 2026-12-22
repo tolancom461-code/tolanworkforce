@@ -1,4 +1,5 @@
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
+import { attendanceTimeInput } from '../../shared/attendance-time';
 import { createMysqlAttendanceSourceInboxStore } from '../attendance-source-inbox/mysql-store';
 import { normalizeUtc } from '../attendance-source-inbox/validation';
 import { reviewId } from '../attendance-source-review/validation';
@@ -52,9 +53,22 @@ export function liveMovementSql(directoryAvailable: boolean, scanner = false) {
 }
 
 // The call summary only needs identities. Do not load wages or worker profiles.
-export async function readPresentWorkerIds(pool: Pool, date: string) {
+export async function readPresentWorkerIds(pool: Pool, date: string, period?: { from: string; to: string }) {
   const rows = await readMovementRows(pool, date);
-  return Array.from(new Set(rows.map(row => Number(row.resolved_worker_id)).filter(id => id > 0)));
+  const present = new Set<number>();
+  for (const row of rows) {
+    const id = Number(row.resolved_worker_id);
+    if (!(id > 0) || present.has(id)) continue;
+    if (period) {
+      if (row.event_type !== 'check_in') continue;
+      // The query already bounds the operational day. Use Riyadh [from, to) within it.
+      const time = attendanceTimeInput(row.event_iso);
+      const { from, to } = period;
+      if (!time || !(from < to ? time >= from && time < to : time >= from || time < to)) continue;
+    }
+    present.add(id);
+  }
+  return Array.from(present);
 }
 
 export async function readMovementRows(pool: Pool, date: string, scanner = false) {

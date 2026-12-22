@@ -819,6 +819,7 @@ async function getScopedCallGroups(costCenterId: number, actorUserId: number, ac
 
 export async function getGroupCallSummary(params: {
   workDate: string; costCenterId: number; actorUserId: number; actorRole: string;
+  summaryPeriod?: { from: string; to: string };
 }) {
   const { actorRole, actorUserId, costCenterId } = params;
   if (!['super_admin', 'admin_affairs', 'supervisor_tolan', 'supervisor_malqa'].includes(actorRole)) {
@@ -834,7 +835,8 @@ export async function getGroupCallSummary(params: {
   if (!isGroupTimingCenter(center)) throw new TRPCError({ code: 'BAD_REQUEST' });
   if (!visible.length) return [];
   const { readPresentWorkerIds } = await import('../live-attendance/mysql-store');
-  const present = await readPresentWorkerIds(db.$client.promise(), workDate);
+  const period = actorRole === 'supervisor_tolan' ? params.summaryPeriod : undefined;
+  const present = await readPresentWorkerIds(db.$client.promise(), workDate, period);
   const calls = await db.select({ id: operationalDayEvents.groupId, at: operationalDayEvents.eventAt })
     .from(operationalDayEvents).where(and(
       eq(operationalDayEvents.workDate, workDate), eq(operationalDayEvents.costCenterId, costCenterId),
