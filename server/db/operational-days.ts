@@ -835,7 +835,8 @@ export async function getGroupCallSummary(params: {
   if (!isGroupTimingCenter(center)) throw new TRPCError({ code: 'BAD_REQUEST' });
   if (!visible.length) return [];
   const { readPresentWorkerIds } = await import('../live-attendance/mysql-store');
-  const period = actorRole === 'supervisor_tolan' ? params.summaryPeriod : undefined;
+  const period = actorRole === 'supervisor_tolan' || actorRole === 'supervisor_malqa'
+    ? params.summaryPeriod : undefined;
   const present = await readPresentWorkerIds(db.$client.promise(), workDate, period);
   const calls = await db.select({ id: operationalDayEvents.groupId, at: operationalDayEvents.eventAt })
     .from(operationalDayEvents).where(and(

@@ -170,6 +170,7 @@ export default function Users() {
   };
 
   const scopedOperationsRoles = new Set(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations']);
+  const supportsSummaryPeriod = selectedRole === 'supervisor_tolan' || selectedRole === 'supervisor_malqa';
 
   const handleChangeRole = async (user: any) => {
     setSelectedUser(user);
@@ -202,7 +203,7 @@ export default function Users() {
 
   const handleSaveRole = async () => {
     if (!selectedUser || !selectedRole) return;
-    const usePeriod = selectedRole === 'supervisor_tolan' && customPeriod;
+    const usePeriod = supportsSummaryPeriod && customPeriod;
     if (usePeriod && (!periodFrom || !periodTo || periodFrom === periodTo)) {
       toast.error('حدد وقت بداية ونهاية مختلفين لفترة التشغيل');
       return;
@@ -240,7 +241,7 @@ export default function Users() {
       if (scopedOperationsRoles.has(selectedRole)) {
         await assignOperationScope.mutateAsync({
           userId: selectedUser.id,
-          summaryPeriod: selectedRole === 'supervisor_tolan'
+          summaryPeriod: supportsSummaryPeriod
             ? (usePeriod ? { from: periodFrom, to: periodTo } : null) : undefined,
           scopes: selectedCostCenterIds.map((costCenterId) => {
             const scope = selectedGroupScopes[costCenterId] || { allGroups: true, groupIds: [] };
@@ -580,7 +581,7 @@ export default function Users() {
               ))}
             </div>
 
-            {selectedRole === 'supervisor_tolan' && (
+            {supportsSummaryPeriod && (
               <div className="space-y-3 rounded-lg border p-3">
                 <Label htmlFor="summary-period">فترة التشغيل</Label>
                 <Select dir="rtl" value={customPeriod ? 'custom' : 'all'} onValueChange={value => setCustomPeriod(value === 'custom')}>

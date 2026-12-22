@@ -130,11 +130,12 @@ describe('group call summary', () => {
     expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, undefined);
   });
 
-  it('ignores a stored period for Malqa', async () => {
-    scopedRows([], false, { id: 1, code: 'CC06', name: 'الملقا' });
-    fixture.state.queue.push([]);
-    await getGroupCallSummary({ ...input, actorRole: 'supervisor_malqa', summaryPeriod: { from: '10:00', to: '04:40' } });
-    expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, undefined);
+  it.each([undefined, { from: '10:00', to: '04:40' }])('respects Malqa group scope with period %j', async summaryPeriod => {
+    scopedRows([], true, { id: 1, code: 'CC06', name: 'الملقا' });
+    fixture.state.queue.push([{ workerId: 1, official: 11 }, { workerId: 2, official: 12 }]);
+    expect(await getGroupCallSummary({ ...input, actorRole: 'supervisor_malqa', summaryPeriod }))
+      .toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
+    expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, summaryPeriod);
   });
 
   it('counts workers once using destination, daily assignment, dated source or official group', async () => {
