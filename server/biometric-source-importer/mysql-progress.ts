@@ -1,7 +1,8 @@
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { validateStreamId } from './config';
 import { validateImportProgress } from './runner';
-import { BiometricSourceImportError, type ImportProgress, type SourceImportProgressStore } from './types';
+import { BiometricSourceImportError, type ImportProgress } from './types';
+import { validateReceivedCursor } from './http-source';
 
 export const BIOMETRIC_SOURCE_PROGRESS_TABLE = 'attendance_biometric_import_progress';
 const TABLE = '`attendance_biometric_import_progress`';
@@ -12,7 +13,8 @@ const COLUMNS: Record<string, [string, number | null, string | null]> = {
 };
 
 /** Uses only the supplied pool and new progress table; existing application settings are never read or written. */
-export function createMysqlSourceImportProgressStore(pool: Pool, expectedDatabase: string, configuredStream: string): SourceImportProgressStore {
+export function createMysqlSourceImportProgressStore(pool: Pool, expectedDatabase: string, configuredStream: string) {
+  let liveEnabled = false;
   const streamId = validateStreamId(configuredStream);
   if (typeof expectedDatabase !== 'string' || !/^[A-Za-z0-9_]+$/.test(expectedDatabase)) {
     throw new BiometricSourceImportError('BIOMETRIC_SOURCE_CONFIG_INVALID');
@@ -31,7 +33,11 @@ export function createMysqlSourceImportProgressStore(pool: Pool, expectedDatabas
       const [columns] = await connection.execute<RowDataPacket[]>(
         'SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH, DATETIME_PRECISION, IS_NULLABLE, COLLATION_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
         [expectedDatabase, BIOMETRIC_SOURCE_PROGRESS_TABLE]);
-      if (columns.length !== Object.keys(COLUMNS).length) throw schemaError();
+      const live = columns.find(c => c.COLUMN_NAME === 'received_cursor');
+      if (live && (live.DATA_TYPE !== 'varchar' || Number(live.CHARACTER_MAXIMUM_LENGTH) !== 48
+        || live.COLLATION_NAME !== 'ascii_bin' || live.IS_NULLABLE !== 'YES' || live.EXTRA !== '')) throw schemaError();
+      if (columns.length !== Object.keys(COLUMNS).length + (live ? 1 : 0)) throw schemaError();
+      liveEnabled = !!live;
       for (const [name, [type, size, collation]] of Object.entries(COLUMNS)) {
         const column = columns.find(value => value.COLUMN_NAME === name);
         const actualSize = type === 'datetime' ? column?.DATETIME_PRECISION : column?.CHARACTER_MAXIMUM_LENGTH;
@@ -63,7 +69,23 @@ export function createMysqlSourceImportProgressStore(pool: Pool, expectedDatabas
 
   return {
     load: () => use(connection => load(connection)),
-    save(value) {
+    liveEnabled: () => liveEnabled,
+    loadReceived: () => use(async connection => {
+      const [[row]] = await connection.execute<RowDataPacket[]>(
+        `SELECT received_cursor FROM ${TABLE} WHERE id='primary' AND stream_id=?`, [streamId]);
+      if (!row) throw schemaError();
+      return row.received_cursor === null ? null : validateReceivedCursor(row.received_cursor);
+    }),
+    saveReceived(value: string) {
+      const cursor = validateReceivedCursor(value);
+      return use(async connection => {
+        // A concurrent replica cannot rewind the live reader.
+        await connection.execute(
+          `UPDATE ${TABLE} SET received_cursor=? WHERE id='primary' AND stream_id=?
+           AND (received_cursor IS NULL OR received_cursor < ?)`, [cursor, streamId, cursor]);
+      });
+    },
+    save(value: ImportProgress) {
       const progress = validateImportProgress(value, streamId);
       return use(async connection => {
         await connection.beginTransaction();

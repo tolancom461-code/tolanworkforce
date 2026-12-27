@@ -24,6 +24,15 @@ function text(value: unknown): string {
   return value;
 }
 
+export function validateReceivedCursor(value: unknown): string {
+  if (typeof value !== 'string' || !/^.{27}\|\d{20}$/.test(value)) throw invalid();
+  try {
+    if (normalizeUtc(value.slice(0, 27)) !== value.slice(0, 27)) throw invalid();
+    validateCursor(BigInt(value.slice(28)).toString());
+  } catch { throw invalid(); }
+  return value;
+}
+
 /** Shared by the HTTP boundary and runner so an injected source cannot bypass its page contract. */
 export function validateSourcePunchPage(value: unknown, streamId: string, afterId: string, limit: number): SourcePunchPage {
   const page = object(value, pageFields);
@@ -33,10 +42,16 @@ export function validateSourcePunchPage(value: unknown, streamId: string, afterI
   if (page.schemaVersion !== 1 || actualStream !== streamId || !Array.isArray(page.items)
     || page.items.length > limit || typeof page.hasMore !== 'boolean') throw invalid();
   let nextCursor: string;
-  try { nextCursor = validateCursor(page.nextCursor); }
+  const live = afterId.includes('|');
+  try { nextCursor = live ? validateReceivedCursor(page.nextCursor) : validateCursor(page.nextCursor); }
   catch { throw invalid(); }
-  const advance = BigInt(nextCursor) - BigInt(afterId);
-  if (advance < BigInt(0) || ((page.hasMore || page.items.length > 0) && advance === BigInt(0))) throw invalid();
+  if (live) {
+    validateReceivedCursor(afterId);
+    if (page.items.length ? nextCursor <= afterId : (page.hasMore || nextCursor !== afterId)) throw invalid();
+  } else {
+    const advance = BigInt(nextCursor) - BigInt(afterId);
+    if (advance < BigInt(0) || ((page.hasMore || page.items.length > 0) && advance === BigInt(0))) throw invalid();
+  }
   const seen = new Set<string>();
   const items = page.items.map(value => {
     const item = object(value, punchFields);
@@ -66,10 +81,12 @@ export function createSourcePunchHttpClient(config: { apiUrl: string; token: str
   const token = config.token;
   return {
     async fetchPage({ afterId, limit, wait }) {
-      validateCursor(afterId);
+      const live = afterId.includes('|');
+      if (live) validateReceivedCursor(afterId);
+      else validateCursor(afterId);
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw invalid();
       const url = new URL('/api/v1/source-punches', origin);
-      url.searchParams.set('after_id', afterId);
+      url.searchParams.set(live ? 'after_received' : 'after_id', afterId);
       url.searchParams.set('limit', String(limit));
       try {
         const response = await fetchFn(url, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(wait ? { Prefer: 'wait=15' } : {}) },

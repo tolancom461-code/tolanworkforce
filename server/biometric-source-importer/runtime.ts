@@ -14,6 +14,12 @@ import { BiometricDirectoryError } from '../biometric-directory/types';
 import { getSourceAttendancePromotion } from '../attendance-source-promotion/application';
 import { scannerChanged, scannerOpen } from '../live-attendance/scanner-events';
 
+// Re-read two minutes on startup, including after prolonged downtime.
+export function resumeReceivedCursor(saved: string | null, now = Date.now()) {
+  const start = saved ? Date.parse(saved.slice(0, 27)) : now;
+  return new Date(start - 120_000).toISOString().replace('Z', '000Z|00000000000000000000');
+}
+
 async function applicationPool(): Promise<Pool> {
   const { getDb } = await import('../db/connection');
   const database = await getDb();
@@ -39,6 +45,7 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let importer: ReturnType<typeof createBiometricSourceImporter> | undefined;
+  let progress: ReturnType<typeof createMysqlSourceImportProgressStore> | undefined;
   const live = new AbortController();
   let followTimer: ReturnType<typeof setTimeout> | undefined;
   let following = false;
@@ -48,7 +55,13 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
     const started = Date.now();
     let delay = 0;
     try {
+      if (!cursor.includes('|') && progress?.liveEnabled()) {
+        cursor = resumeReceivedCursor(await progress.loadReceived());
+      }
+      if (stopped) return;
       const page = await importer.follow(cursor, live.signal);
+      if (stopped) return;
+      if (page.items.length && cursor.includes('|')) await progress!.saveReceived(page.nextCursor);
       // Another replica may have persisted this page first.
       if (page.items.length && !stopped) scannerChanged();
       cursor = page.nextCursor;
@@ -82,13 +95,14 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
         if (stopped) return;
         promotion = getSourceAttendancePromotion(pool,env);
         const archive = createAttendanceSourceInbox(createMysqlAttendanceSourceInboxStore(pool, settings.expectedDatabase));
+        progress = createMysqlSourceImportProgressStore(pool, settings.expectedDatabase, settings.streamId);
         importer = createBiometricSourceImporter({ source: createSourcePunchHttpClient(settings),
           inbox: { ...(promotion ? { assertReady: archive.assertReady } : archive), async capture(event) {
             const receipt = await (promotion ? promotion.captureBiometric(event) : archive.capture(event));
             if (!receipt.replayed) scannerChanged();
             return receipt;
           } },
-          progress: createMysqlSourceImportProgressStore(pool, settings.expectedDatabase, settings.streamId),
+          progress,
           streamId: settings.streamId, pageSize: settings.pageSize, maxPages: settings.maxPages });
       }
       const result = await importer.runOnce();

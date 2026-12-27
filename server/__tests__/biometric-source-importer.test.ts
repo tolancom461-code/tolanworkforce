@@ -4,7 +4,7 @@ import { readBiometricSourceImportConfig } from '../biometric-source-importer/co
 import { createSourcePunchHttpClient } from '../biometric-source-importer/http-source';
 import { createBiometricSourceImporter, sourcePunchInboxKey } from '../biometric-source-importer/runner';
 import type { ImportProgress, SourcePunch, SourcePunchPage } from '../biometric-source-importer/types';
-import { startBiometricSourceImporter } from '../biometric-source-importer/runtime';
+import { resumeReceivedCursor, startBiometricSourceImporter } from '../biometric-source-importer/runtime';
 import { createMysqlSourceImportProgressStore } from '../biometric-source-importer/mysql-progress';
 import type { Pool } from 'mysql2/promise';
 
@@ -268,8 +268,34 @@ describe('opt-in source import runtime scheduling', () => {
   });
 });
 
+const received = '2026-12-27T12:01:00.000001Z|00000000000005546105';
+const lowerId = '2026-12-27T12:01:00.000002Z|00000000000005481052';
+
+it('requests the receipt cursor without after_id and rejects regressions', async () => {
+  const fetchFn = vi.fn(async (_url: URL | RequestInfo) => response(page([event()], lowerId)));
+  const source = createSourcePunchHttpClient({ apiUrl: 'https://synthetic.example', token, streamId }, { fetchFn });
+  expect((await source.fetchPage({ afterId: received, limit: 1 })).nextCursor).toBe(lowerId);
+  const url = new URL(String(fetchFn.mock.calls[0][0]));
+  expect(url.searchParams.get('after_received')).toBe(received);
+  expect(url.searchParams.has('after_id')).toBe(false);
+  await expect(source.fetchPage({ afterId: lowerId, limit: 1 })).rejects.toThrow();
+});
+
+it('restarts at saved time minus two minutes and replays through the same unique inbox key', async () => {
+  const f = runnerFixture();
+  const signal = new AbortController().signal;
+  const restart = resumeReceivedCursor(lowerId);
+  expect(restart).toBe('2026-12-27T11:59:00.000000Z|00000000000000000000');
+  f.source.fetchPage.mockResolvedValue(page([event()], lowerId));
+  f.inbox.capture.mockRejectedValueOnce(new Error('offline'));
+  await expect(f.create().follow(received, signal)).rejects.toThrow('offline');
+  await f.create().follow(received, signal);
+  await f.create().follow(restart, signal);
+  expect(await f.inbox.capture.mock.results[2].value).toMatchObject({ replayed: true });
+});
+
 describe('dedicated source progress storage', () => {
-  function progressFixture() {
+  function progressFixture(live = false) {
     let row: Record<string, unknown> | null = null;
     const columns = [
       ['id', 'varchar', 16, 'ascii_bin'], ['stream_id', 'char', 36, 'ascii_bin'],
@@ -280,7 +306,14 @@ describe('dedicated source progress storage', () => {
       CHARACTER_MAXIMUM_LENGTH: DATA_TYPE === 'datetime' ? null : size,
       DATETIME_PRECISION: DATA_TYPE === 'datetime' ? size : null,
       IS_NULLABLE: 'NO', EXTRA: '', COLLATION_NAME }));
+    if (live) columns.push({ ...columns[0], COLUMN_NAME: 'received_cursor', CHARACTER_MAXIMUM_LENGTH: 48, IS_NULLABLE: 'YES' });
     const execute = vi.fn(async (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith('SELECT received_cursor')) return [[row]];
+      if (sql.startsWith('UPDATE ') && row) {
+        expect(sql).toContain('received_cursor < ?');
+        row.received_cursor = values[0];
+        return [{ affectedRows: 1 }];
+      }
       if (sql.includes('information_schema.TABLES')) return [[{ ENGINE: 'InnoDB', TABLE_TYPE: 'BASE TABLE', TABLE_COLLATION: 'utf8mb4_bin' }]];
       if (sql.includes('information_schema.COLUMNS')) return [columns];
       if (sql.includes('information_schema.STATISTICS')) return [[{ INDEX_NAME: 'PRIMARY', NON_UNIQUE: 0,
@@ -298,6 +331,17 @@ describe('dedicated source progress storage', () => {
     return { execute, connection, store: createMysqlSourceImportProgressStore(pool, 'SYNTHETIC_DATABASE', streamId),
       setRow: (value: Record<string, unknown>) => { row = value; } };
   }
+
+  it('enables live progress only after migration and keeps it separate from legacy positions', async () => {
+    const f = progressFixture(true);
+    f.setRow({ id: 'primary', stream_id: streamId, schema_version: 1, tail_cursor: '90', reconcile_cursor: '5', received_cursor: null });
+    expect(await f.store.loadReceived()).toBeNull();
+    expect(f.store.liveEnabled()).toBe(true);
+    await f.store.saveReceived(lowerId);
+    expect(await f.store.loadReceived()).toBe(lowerId);
+    expect(await f.store.load()).toMatchObject({ tailCursor: '90', reconcileCursor: '5' });
+    expect(progressFixture().store.liveEnabled()).toBe(false);
+  });
 
   it('persists only a singleton in the new table and never queries or changes application settings', async () => {
     const f = progressFixture();
