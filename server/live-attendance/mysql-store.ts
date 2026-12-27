@@ -40,16 +40,21 @@ export function liveMovementSql(directoryAvailable: boolean, scanner = false) {
   const worker = directoryAvailable
     ? `CASE WHEN s.source='qr' THEN s.worker_id WHEN ${frozen} THEN h.worker_id ELSE c.worker_id END`
     : "CASE WHEN s.source='qr' THEN s.worker_id ELSE NULL END";
+  // The scanner reads a.event_type directly. Only the summary needs the journal projection.
+  // Match the ASCII event_type column before TiDB resolves CASE result collations.
+  const projection = scanner ? "s.status='accepted' AS approved," : `
+      CASE WHEN s.source='biometric' AND JSON_CONTAINS_PATH(s.journal,'one','$.b')
+        THEN CASE WHEN s.status='accepted'
+          THEN CAST(${journal('t')} AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+          ELSE CAST('ignored' AS CHAR CHARACTER SET ascii) COLLATE ascii_bin END
+        ELSE s.event_type END AS summary_type,`;
   return `WITH ctx AS (SELECT CAST(? AS CHAR CHARACTER SET ascii) COLLATE ascii_bin AS stream_id),
     receipts AS (SELECT id,source,worker_id,source_identity_id,source_device_id,source_device_user_id,event_type,event_time_utc,
       status,attendance_event_id,
       CASE WHEN JSON_VALID(decision_note) THEN decision_note ELSE '{}' END AS journal
       FROM attendance_source_events WHERE event_time_utc>=? AND event_time_utc<?)
     SELECT s.id,s.source,${scanner ? 'a.event_type' : 's.event_type'} AS event_type,${worker} AS resolved_worker_id,
-      CASE WHEN s.source='biometric' AND JSON_CONTAINS_PATH(s.journal,'one','$.b')
-        THEN CASE WHEN s.status='accepted' THEN JSON_UNQUOTE(JSON_EXTRACT(s.journal,'$.t')) ELSE 'ignored' END
-        ELSE s.event_type END AS summary_type,
-      ${scanner ? "s.status='accepted' AS approved," : ''}
+      ${projection}
       DATE_FORMAT(s.event_time_utc,'%Y-%m-%dT%H:%i:%s.%fZ') AS event_iso
     FROM receipts s CROSS JOIN ctx ${joins}
     ${scanner ? `INNER JOIN attendance_events a ON a.id=s.attendance_event_id

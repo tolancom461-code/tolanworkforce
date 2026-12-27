@@ -54,4 +54,14 @@ describe('scanner display only', () => {
     expect(sql).toContain('ORDER BY s.event_time_utc,s.id');
     expect(liveMovementSql(true)).not.toContain('AS approved');
   });
+
+  it.each([true, false])('isolates the ASCII summary CASE from the scanner, directory=%s', directory => {
+    const scanner = liveMovementSql(directory, true);
+    expect(scanner).not.toContain('AS summary_type');
+    expect(scanner).not.toContain("'$.t'");
+    const summary = liveMovementSql(directory);
+    expect(summary).toContain("CAST(JSON_UNQUOTE(JSON_EXTRACT(s.journal,'$.t')) AS CHAR CHARACTER SET ascii) COLLATE ascii_bin");
+    expect(summary).toContain("CAST('ignored' AS CHAR CHARACTER SET ascii) COLLATE ascii_bin");
+    expect(summary).toContain('ELSE s.event_type END AS summary_type');
+  });
 });

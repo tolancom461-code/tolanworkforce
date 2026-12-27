@@ -56,7 +56,8 @@ describe('source review filter and historical projection boundary',()=>{
     expect(base.sql).not.toContain('COALESCE(h.worker_id,c.worker_id)');
     expect(base.sql).toContain('a.worker_id=');expect(base.sql).toContain('a.event_type=n.applied_type');
     expect(base.sql).toContain("b.source='biometric' AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')");
-    expect(base.sql).toContain("JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) ELSE b.event_type END AS applied_type");
+    expect(base.sql).toContain("CAST(JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) AS CHAR CHARACTER SET ascii) COLLATE ascii_bin");
+    expect(base.sql).toContain("ELSE b.event_type END AS applied_type");
     expect(base.sql).not.toContain('p.decision_code');
     expect(base.sql).toContain("n.decision_code='SOURCE_FIRST_ARRIVAL'");
     expect(base.sql).toContain("n.journal_activation=ctx.activation_iso");

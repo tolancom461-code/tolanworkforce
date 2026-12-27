@@ -93,7 +93,8 @@ export function buildSourceReviewQuery(context: Context, streamId: string | null
  notes AS (SELECT b.*,${contentValidSql()} AS content_valid,
   CASE WHEN JSON_TYPE(JSON_EXTRACT(b.journal,'$.v'))='INTEGER' AND JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.v'))='1' THEN 1 ELSE 0 END AS journal_version,
   CASE WHEN b.source='biometric' AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')
-   THEN JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) ELSE b.event_type END AS applied_type,
+   THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) AS CHAR CHARACTER SET ascii) COLLATE ascii_bin
+   ELSE b.event_type END AS applied_type,
   CASE WHEN JSON_TYPE(b.journal)='OBJECT' AND (JSON_LENGTH(b.journal)=6
     OR (b.source='biometric' AND JSON_LENGTH(b.journal)=8 AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')))
    AND JSON_CONTAINS_PATH(b.journal,'all','$.v','$.s','$.a','$.w','$.l','$.p') THEN 1 ELSE 0 END AS decision_complete,
