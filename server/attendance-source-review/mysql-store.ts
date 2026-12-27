@@ -48,7 +48,10 @@ export function buildSourceReviewQuery(context: Context, streamId: string | null
   const worker = `CASE WHEN n.source='qr' THEN n.worker_id WHEN ${ACTED} THEN h.worker_id ELSE c.worker_id END`;
   const journalValid = "n.journal_version=1 AND n.journal_stream IS NOT NULL AND n.journal_activation REGEXP '^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$'";
   const fullDecision = `${journalValid} AND n.content_valid=1 AND n.decision_complete=1 AND n.journal_worker IS NOT NULL AND n.journal_winner IS NOT NULL`;
-  const historicalLink = `LEFT JOIN ${links} h ON n.source='biometric' AND ${ACTED} AND ${fullDecision}
+  const historicalLink = `LEFT JOIN ${links} h ON n.source='biometric' AND ${ACTED}
+  AND (${fullDecision} OR (n.status IN ('rejected','manual_review') AND n.decision_code<>'SOURCE_FIRST_ARRIVAL'
+    AND ${journalValid} AND n.content_valid=1 AND n.decision_complete=1 AND n.journal_worker IS NOT NULL
+    AND JSON_CONTAINS_PATH(n.journal,'all','$.b','$.t') AND JSON_TYPE(JSON_EXTRACT(n.journal,'$.p'))='NULL'))
   AND h.id=n.journal_link AND h.stream_id=n.journal_stream AND h.worker_id=n.journal_worker
   AND h.source_identity_id=n.source_identity_id AND h.device_id_snapshot=n.source_device_id
   AND h.device_user_id_snapshot=n.source_device_user_id`;
@@ -72,7 +75,7 @@ export function buildSourceReviewQuery(context: Context, streamId: string | null
    AND eh.source_identity_id=e.source_identity_id AND eh.device_id_snapshot=e.source_device_id
    AND eh.device_user_id_snapshot=e.source_device_user_id
    WHERE e.attendance_event_id=p.id AND e.source=p.method AND e.status='accepted'
-    AND e.event_type=n.event_type AND e.decision_code='SOURCE_ACCEPTED'
+    AND e.applied_type=n.event_type AND e.decision_code='SOURCE_ACCEPTED'
     AND e.content_valid=1 AND e.journal_version=1 AND e.decision_complete=1 AND e.journal_winner IS NOT NULL
     AND e.journal_stream=n.journal_stream AND e.journal_activation=n.journal_activation AND e.journal_worker=n.journal_worker
     AND e.received_at<=n.received_at AND e.event_time_utc>=STR_TO_DATE(e.journal_activation,'%Y-%m-%dT%H:%i:%s.%fZ')
@@ -89,7 +92,10 @@ export function buildSourceReviewQuery(context: Context, streamId: string | null
   FROM attendance_source_events s),
  notes AS (SELECT b.*,${contentValidSql()} AS content_valid,
   CASE WHEN JSON_TYPE(JSON_EXTRACT(b.journal,'$.v'))='INTEGER' AND JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.v'))='1' THEN 1 ELSE 0 END AS journal_version,
-  CASE WHEN JSON_TYPE(b.journal)='OBJECT' AND JSON_LENGTH(b.journal)=6
+  CASE WHEN b.source='biometric' AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')
+   THEN JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) ELSE b.event_type END AS applied_type,
+  CASE WHEN JSON_TYPE(b.journal)='OBJECT' AND (JSON_LENGTH(b.journal)=6
+    OR (b.source='biometric' AND JSON_LENGTH(b.journal)=8 AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')))
    AND JSON_CONTAINS_PATH(b.journal,'all','$.v','$.s','$.a','$.w','$.l','$.p') THEN 1 ELSE 0 END AS decision_complete,
   ${validInt('w')} AS journal_worker,${validInt('p')} AS journal_winner,
   ${validUuid('l')} AS journal_link,${validUuid('s')} AS journal_stream,
@@ -125,7 +131,7 @@ export function buildSourceReviewQuery(context: Context, streamId: string | null
  LEFT JOIN ${links} c ON c.stream_id=u.stream_id AND c.current_source_identity_id=u.source_identity_id
  LEFT JOIN workers w ON w.id=${worker} LEFT JOIN \`groups\` g ON g.id=w.group_id
  LEFT JOIN attendance_events a ON n.status='accepted' AND a.id=n.attendance_event_id
-  AND n.content_valid=1 AND a.worker_id=${worker} AND a.event_type=n.event_type AND a.method=n.source AND ${timeMatches('a','n')}
+  AND n.content_valid=1 AND a.worker_id=${worker} AND a.event_type=n.applied_type AND a.method=n.source AND ${timeMatches('a','n')}
  LEFT JOIN winner_candidates p ON p.receipt_id=n.id),
  review AS (SELECT r.*,CASE
   WHEN raw_status='accepted' THEN CASE WHEN accepted_id IS NOT NULL THEN 'accepted' ELSE 'manual_review' END
@@ -248,7 +254,7 @@ export function decodeSourceReviewRow(row: Record<string,any>): SourceReviewItem
   if (referenceIssue) reason='المحاولة تحمل نتيجة سابقة، لكن تعذر التحقق من مرجع حركة الحضور الحالي؛ تحتاج مراجعة.';
   else if (row.source==='biometric'&&['pending','unmapped'].includes(row.raw_status)&&!Number(row.cohort_member)&&!Number(row.before_activation))
     reason='محفوظة للأرشفة خارج دفعة المعالجة التلقائية؛ وجود ربط حالي لا يعني ترحيل هذه المحاولة.';
-  else if (row.decision_code==='QR_COOLDOWN') reason='رفضتها قاعدة منع الحركات المتقاربة خلال ثلاث دقائق؛ ليست بالضرورة تكرار النوع نفسه.';
+  else if (row.decision_code==='QR_COOLDOWN'||row.decision_code==='BIO_COOLDOWN') reason='رفضتها قاعدة منع الحركات المتقاربة خلال ثلاث دقائق؛ ليست بالضرورة تكرار النوع نفسه.';
   else if (row.decision_code==='SOURCE_PERIOD_LOCKED') reason='الفترة مقفلة للرواتب؛ المحاولة محفوظة للتحقق دون تغيير الفترة.';
   else if (row.decision_code==='SOURCE_TIME_FUTURE') reason='وقت الجهاز يقع في المستقبل؛ يلزم التحقق من ساعة الجهاز وسجل الحضور.';
   else if (row.decision_code==='SOURCE_WORKER_INACTIVE') reason='العامل غير نشط؛ تحتاج المحاولة مراجعة.';

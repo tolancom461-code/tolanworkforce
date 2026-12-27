@@ -54,7 +54,9 @@ describe('source review filter and historical projection boundary',()=>{
     expect(base.sql).toContain("CASE WHEN n.source='qr' THEN n.worker_id WHEN n.status IN ('accepted','rejected','manual_review') THEN h.worker_id ELSE c.worker_id END");
     expect(base.sql).toContain("n.status IN ('pending','unmapped','review_only')");
     expect(base.sql).not.toContain('COALESCE(h.worker_id,c.worker_id)');
-    expect(base.sql).toContain('a.worker_id=');expect(base.sql).toContain('a.event_type=n.event_type');
+    expect(base.sql).toContain('a.worker_id=');expect(base.sql).toContain('a.event_type=n.applied_type');
+    expect(base.sql).toContain("b.source='biometric' AND JSON_CONTAINS_PATH(b.journal,'all','$.b','$.t')");
+    expect(base.sql).toContain("JSON_UNQUOTE(JSON_EXTRACT(b.journal,'$.t')) ELSE b.event_type END AS applied_type");
     expect(base.sql).not.toContain('p.decision_code');
     expect(base.sql).toContain("n.decision_code='SOURCE_FIRST_ARRIVAL'");
     expect(base.sql).toContain("n.journal_activation=ctx.activation_iso");

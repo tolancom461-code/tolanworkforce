@@ -10,6 +10,7 @@ import { getAdministrativeWorkDate, recordAttendanceWithAdministrativeDay, type 
 import { runWithSourceAttendanceDatabase, type SourceAttendanceDatabase } from '../db/source-execution-context';
 import { createSourcePromotionActivation, type SourcePromotionActivation } from './activation';
 import type { SourcePromotionConfig } from './config';
+import { applyDay, policy } from './alternation';
 
 const EVENTS = '`attendance_source_events`';
 const LINKS = '`attendance_biometric_worker_links`';
@@ -22,7 +23,8 @@ const FIELDS = `s.id,s.source,s.source_event_id,s.content_sha256,s.worker_id,s.s
  DATE_FORMAT(s.processed_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS processed_iso`;
 const provenance = (key: string) => `CASE WHEN JSON_VALID(s.decision_note) THEN JSON_UNQUOTE(JSON_EXTRACT(s.decision_note,'$.${key}')) ELSE NULL END`;
 const COHORT = `s.status IN ('pending','unmapped') AND s.attendance_event_id IS NULL
- AND s.event_type IN ('check_in','check_out') AND s.event_time_utc >= ? AND s.received_at >= ?
+ AND (s.event_type IN ('check_in','check_out') OR (s.source='biometric' AND ${provenance('b')} IS NOT NULL))
+ AND s.event_time_utc >= ? AND s.received_at >= ?
  AND ${provenance('v')} = '1' AND ${provenance('s')} = ? AND ${provenance('a')} = ?`;
 const MATCH_LINK = `LEFT JOIN ${LINKS} l ON s.source='biometric' AND l.stream_id=?
  AND l.current_source_identity_id=s.source_identity_id
@@ -49,6 +51,8 @@ export function createSourceAttendancePromotion({ pool, config, applyAttendance 
   const ready = () => readiness ??= Promise.all([archive.assertReady(),directory.assertReady()])
     .then(() => undefined).catch(error => { readiness = undefined; throw error; });
   let running = false;
+  const deployment = new Date().toISOString().replace('Z','000Z');
+  let cutover: string | undefined;
 
   async function transaction<T>(operation: (connection: PoolConnection, database: SourceAttendanceDatabase,
     state: SourcePromotionActivation) => Promise<T>): Promise<T | null> {
@@ -85,13 +89,23 @@ export function createSourceAttendancePromotion({ pool, config, applyAttendance 
       } else if (previous.contentSha256 !== event.contentSha256) throw new Error('SOURCE_PROMOTION_CONTENT_CONFLICT');
       return { event: previous, replayed: true };
     }
+    // Persist the first deployment boundary with the receipts, not in a process-only flag.
+    // The activation lock serializes concurrent admissions across application instances.
+    if (event.source === 'biometric' && !cutover) {
+      const [priorMode] = await connection.execute<RowDataPacket[]>(`SELECT ${provenance('b')} AS boundary
+        FROM ${EVENTS} s WHERE s.source='biometric' AND ${provenance('b')} IS NOT NULL
+        AND ${provenance('s')}=? AND ${provenance('a')}=? ORDER BY s.received_at DESC LIMIT 1`,
+        [state.streamId,state.startedAtUtc]);
+      cutover = priorMode[0]?.boundary ?? deployment;
+    }
+    const boundary = event.source === 'biometric' && cutover && event.eventTimeUtc >= cutover ? cutover : undefined;
     await connection.execute(`INSERT INTO ${EVENTS}
       (id,source,source_event_id,content_sha256,worker_id,source_person_code,source_device_id,source_device_user_id,
        source_identity_id,source_user_name,event_type,raw_state,event_time_utc,received_at,status,decision_note)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),?,?)`,
     [event.id,event.source,event.sourceEventId,event.contentSha256,event.workerId,event.sourcePersonCode,event.sourceDeviceId,
       event.sourceDeviceUserId,event.sourceIdentityId,event.sourceUserName,event.eventType,event.rawState,sqlTime(event.eventTimeUtc),
-      event.status,JSON.stringify({ v: 1, s: state.streamId, a: state.startedAtUtc })]);
+      boundary ? 'unmapped' : event.status,JSON.stringify({ v: 1, s: state.streamId, a: state.startedAtUtc, b: boundary })]);
     const saved = await find(connection, event.id);
     if (!saved) throw new Error('SOURCE_PROMOTION_CAPTURE_FAILED');
     return { event: saved, replayed: false };
@@ -117,7 +131,9 @@ export function createSourceAttendancePromotion({ pool, config, applyAttendance 
   async function outcome(connection: PoolConnection, event: SourceEventRecord, state: SourcePromotionActivation,
     workerId: number, linkId: string | null, status: 'accepted' | 'rejected' | 'manual_review',
     code: string, attendanceId: number | null = null, winnerId: number | null = null) {
-    const note = JSON.stringify({ v: 1, s: state.streamId, a: state.startedAtUtc, w: workerId, l: linkId, p: winnerId });
+    const boundary = policy(event);
+    const note = JSON.stringify({ v: 1, s: state.streamId, a: state.startedAtUtc, w: workerId, l: linkId, p: winnerId,
+      ...(boundary ? {b:boundary,t:null} : {}) });
     const [result] = await connection.execute<any>(`UPDATE ${EVENTS} SET status=?,attendance_event_id=?,decision_code=?,
       decision_note=?,processed_at=UTC_TIMESTAMP(6) WHERE id=? AND content_sha256=?
       AND status IN ('pending','unmapped') AND attendance_event_id IS NULL`,
@@ -151,6 +167,29 @@ export function createSourceAttendancePromotion({ pool, config, applyAttendance 
         }
         const eventTime = new Date(event.eventTimeUtc);
         const workDate = getAdministrativeWorkDate(eventTime);
+        if (policy(event)) {
+          if (!linkId) throw conflict();
+          if (await isPeriodLocked(connection,database,workerId,workDate)) {
+            await outcome(connection,event,state,workerId,linkId,'manual_review','SOURCE_PERIOD_LOCKED');
+          } else {
+            const result = await applyDay({connection,workerId,workDate,incoming:event,linkId,
+              stream:state.streamId,activation:state.startedAtUtc,decode,verify:verifyContent,projection:FIELDS,
+              async create(receipt,phase) {
+                const time = new Date(receipt.eventTimeUtc);
+                const saved = await applyAttendance({...receipt,eventType:phase},workerId,
+                  {database,eventTime:time,deferFinance:true,plannedBiometric:true});
+                if (!saved.success || saved.workerId !== workerId || saved.eventType !== phase ||
+                    saved.workDate !== workDate || saved.timestamp.getTime() !== time.getTime() ||
+                    !Number.isSafeInteger(saved.eventId) || saved.eventId < 1) throw conflict();
+                return saved.eventId;
+              }});
+            if (result === 'finance') await processFinance(workerId,workDate);
+            if (result === 'cooldown') await outcome(connection,event,state,workerId,linkId,'rejected','BIO_COOLDOWN');
+            if (result === 'review') await outcome(connection,event,state,workerId,linkId,'manual_review','SOURCE_WORKFLOW_REVIEW');
+          }
+          processed++;
+          continue;
+        }
         const [previous] = await connection.execute<RowDataPacket[]>(
           'SELECT id,event_type,method,DATE_FORMAT(event_time,\'%Y-%m-%d %H:%i:%s\') AS event_time_riyadh FROM attendance_events WHERE worker_id=? ORDER BY event_time DESC,id DESC LIMIT 1 FOR UPDATE', [workerId]);
         const last = previous[0];
@@ -238,7 +277,8 @@ export function createSourceAttendancePromotion({ pool, config, applyAttendance 
     const winner = decode(row);
     if (Number(row.winner_id) !== decision.p || Number(row.winner_worker_id) !== workerId
       || row.winner_event_type !== event.eventType || row.winner_method !== 'biometric'
-      || winner.source !== 'biometric' || winner.status !== 'accepted' || winner.workerId !== null || winner.eventType !== event.eventType
+      || winner.source !== 'biometric' || winner.status !== 'accepted' || winner.workerId !== null
+      || (policy(winner) ? JSON.parse(winner.decisionNote!).t : winner.eventType) !== event.eventType
       || winner.attendanceEventId !== decision.p || winner.decisionCode !== 'SOURCE_ACCEPTED'
       || winner.sourcePersonCode !== null || winner.sourceUserName !== null
       || !/^bio:[a-f0-9]{64}$/.test(winner.sourceEventId)
@@ -320,6 +360,7 @@ function belongs(event: SourceEventRecord, state: SourcePromotionActivation) {
 function decisionEvidence(event: SourceEventRecord, state: SourcePromotionActivation, workerId: number) {
   const note = JSON.parse(event.decisionNote ?? 'null');
   const keys = ['v','s','a','w','l','p'];
+  if (policy(event)) keys.push('b','t');
   if (!note || typeof note !== 'object' || Array.isArray(note) || Object.keys(note).length !== keys.length
     || Object.keys(note).some(key => !keys.includes(key)) || note.v !== 1 || note.s !== state.streamId
     || note.a !== state.startedAtUtc || note.w !== workerId || !Number.isSafeInteger(note.w) || note.w < 1
@@ -348,7 +389,7 @@ function verifyContent(event: SourceEventRecord) {
     sourcePersonCode: event.sourcePersonCode,sourceDeviceId: event.sourceDeviceId,sourceDeviceUserId: event.sourceDeviceUserId,
     sourceIdentityId: event.sourceIdentityId,sourceUserName: event.sourceUserName,eventType: event.eventType,
     eventTimeUtc: event.eventTimeUtc,rawState: event.rawState }, () => event.id);
-  if (verified.contentSha256 !== event.contentSha256 || !isAttendanceMovement(event.eventType)) throw new Error('SOURCE_PROMOTION_CONTENT_INVALID');
+  if (verified.contentSha256 !== event.contentSha256 || (!isAttendanceMovement(event.eventType) && !policy(event))) throw new Error('SOURCE_PROMOTION_CONTENT_INVALID');
 }
 async function defaultAttendance(event: SourceEventRecord, workerId: number, execution: AttendanceSourceExecution) {
   const actor = event.source === 'qr' ? Number(event.sourceEventId.split(':')[0]) : undefined;

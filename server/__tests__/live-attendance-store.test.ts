@@ -20,7 +20,9 @@ describe('live attendance workday source query', () => {
         event(4, '06:59:59.999999'), event(5, '07:00:00'), event(6, '08:00:00', 'check_out'),
         event(1, '09:00:00', 'check_out'), event(2, '09:00:00', 'check_out'),
         event(1, '10:00:00', 'break_in'), event(2, '12:00:00', 'check_in', 'qr'),
-        event(2, '18:00:00', 'check_out'), event(3, '21:30:00'),
+        { ...event(1,'13:00:00'), summary_type:'check_out' },
+        { ...event(1,'14:00:00'), summary_type:'ignored' },
+        event(2, '18:00:00', 'check_out'), { ...event(3, '21:30:00','break_out'), summary_type:'check_in' },
       ]],
       release: vi.fn(),
     };

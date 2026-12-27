@@ -7,16 +7,11 @@ import { readMovementRows } from './mysql-store';
 
 type Punch = { time: string; type: MovementType; source: SourceSystem; approved: boolean };
 
-// The SQL orders by UTC time, then receipt ID. Never advance the window for a hidden punch.
+// Cooldown is enforced once in attendance, not recomputed from raw device messages.
 export function scannerTimelines(rows: (Punch & { workerId: number })[]) {
   const timelines = new Map<number, Punch[]>();
-  const lastShown = new Map<number, number>();
   for (const { workerId, ...punch } of rows) {
-    if (!workerId) continue;
-    // Preserve the last three fractional digits of MySQL DATETIME(6).
-    const micros = Date.parse(punch.time) * 1000 + Number(punch.time.slice(-4, -1));
-    if (micros - (lastShown.get(workerId) ?? -Infinity) < 50_000_000) continue;
-    lastShown.set(workerId, micros);
+    if (!workerId || !punch.approved) continue;
     const list = timelines.get(workerId) ?? [];
     list.push(punch);
     timelines.set(workerId, list);

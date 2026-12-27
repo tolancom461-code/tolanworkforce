@@ -236,6 +236,8 @@ export interface AttendanceSourceExecution {
   database?: AttendanceExecutionDatabase;
   eventTime?: Date;
   deferFinance?: boolean;
+  /** The locked biometric day plan has already enforced the three-minute rule. */
+  plannedBiometric?: boolean;
 }
 
 /**
@@ -284,7 +286,8 @@ export async function recordAttendanceWithAdministrativeDay(
   
   // 🔥 القاعدة 1: منع أي بصمة خلال 3 دقائق من آخر بصمة
   const cooldownSecondsAgo = new Date(eventTime.getTime() - 180 * 1000);
-  const recentPunches = await db.select()
+  const planned = method === 'biometric' && sourceExecution?.plannedBiometric && sourceExecution.database && forcedEventType;
+  const recentPunches = planned ? [] : await db.select()
     .from(attendanceEvents)
     .where(
       and(
@@ -308,7 +311,7 @@ export async function recordAttendanceWithAdministrativeDay(
   // 🔥 القاعدة 2: البحث عن آخر حضور في آخر 15 ساعة فقط
   const fifteenHoursAgo = new Date(eventTime.getTime() - 15 * 60 * 60 * 1000);
   
-  const lastCheckIn = await db.select()
+  const lastCheckIn = planned ? [] : await db.select()
     .from(attendanceEvents)
     .where(
       and(
@@ -387,7 +390,9 @@ export async function recordAttendanceWithAdministrativeDay(
   sourceObservation?.attendanceSaved(eventId);
   
   // تحديث آخر حضور للعامل
-  await db.update(workers).set({ lastAttendanceAt: eventTime }).where(eq(workers.id, workerId));
+  if (!planned || !worker.lastAttendanceAt || new Date(worker.lastAttendanceAt) < eventTime) {
+    await db.update(workers).set({ lastAttendanceAt: eventTime }).where(eq(workers.id, workerId));
+  }
   
   // 🔥 حساب المالية التلقائي عند الانصراف
   if (eventType === 'check_out' && sourceExecution?.deferFinance !== true) {

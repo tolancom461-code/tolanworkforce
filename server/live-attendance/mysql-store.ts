@@ -42,13 +42,18 @@ export function liveMovementSql(directoryAvailable: boolean, scanner = false) {
     : "CASE WHEN s.source='qr' THEN s.worker_id ELSE NULL END";
   return `WITH ctx AS (SELECT CAST(? AS CHAR CHARACTER SET ascii) COLLATE ascii_bin AS stream_id),
     receipts AS (SELECT id,source,worker_id,source_identity_id,source_device_id,source_device_user_id,event_type,event_time_utc,
-      ${scanner ? 'status,' : ''}
+      status,attendance_event_id,
       CASE WHEN JSON_VALID(decision_note) THEN decision_note ELSE '{}' END AS journal
       FROM attendance_source_events WHERE event_time_utc>=? AND event_time_utc<?)
-    SELECT s.id,s.source,s.event_type,${worker} AS resolved_worker_id,
+    SELECT s.id,s.source,${scanner ? 'a.event_type' : 's.event_type'} AS event_type,${worker} AS resolved_worker_id,
+      CASE WHEN s.source='biometric' AND JSON_CONTAINS_PATH(s.journal,'one','$.b')
+        THEN CASE WHEN s.status='accepted' THEN JSON_UNQUOTE(JSON_EXTRACT(s.journal,'$.t')) ELSE 'ignored' END
+        ELSE s.event_type END AS summary_type,
       ${scanner ? "s.status='accepted' AS approved," : ''}
       DATE_FORMAT(s.event_time_utc,'%Y-%m-%dT%H:%i:%s.%fZ') AS event_iso
     FROM receipts s CROSS JOIN ctx ${joins}
+    ${scanner ? `INNER JOIN attendance_events a ON a.id=s.attendance_event_id
+      AND a.worker_id=(${worker}) AND s.status='accepted'` : ''}
     ORDER BY s.event_time_utc,s.id LIMIT ${MAX_MOVEMENTS + 1}`;
 }
 
@@ -60,7 +65,7 @@ export async function readPresentWorkerIds(pool: Pool, date: string, period?: { 
     const id = Number(row.resolved_worker_id);
     if (!(id > 0) || present.has(id)) continue;
     if (period) {
-      if (row.event_type !== 'check_in') continue;
+      if ((row.summary_type ?? row.event_type) !== 'check_in') continue;
       // The query already bounds the operational day. Use Riyadh [from, to) within it.
       const time = attendanceTimeInput(row.event_iso);
       const { from, to } = period;
