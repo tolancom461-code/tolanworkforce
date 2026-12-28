@@ -3,7 +3,7 @@ import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
 import { Link } from "wouter";
 import { useAuth } from '@/_core/hooks/useAuth';
-import { GroupCallTimeField } from '@/components/GroupCallTimeField';
+import { DraftGroupTimes, useDraftGroupTimes } from '@/components/GroupCallTimeField';
 
 export default function PayrollBatchCreateSimple() {
   const utils = trpc.useUtils();
@@ -28,13 +28,11 @@ export default function PayrollBatchCreateSimple() {
   const { data: pendingFlagsCount } = (trpc as any).operationalDashboard?.getPendingCount?.useQuery?.() || { data: 0 };
   const hasPendingFlags = (pendingFlagsCount ?? 0) > 0;
   const canReadGroupCalls = user?.role === 'admin_affairs' || user?.role === 'super_admin';
-  const callPeriodReady = !!periodStart && !!periodEnd && periodStart <= periodEnd;
-  const groupCalls = trpc.restaurants.operationalRecordsReport.useQuery({
+  const draftTimes = useDraftGroupTimes({
     startDate: periodStart,
     endDate: periodEnd,
     costCenterId: costCenterId ? Number(costCenterId) : undefined,
-    type: 'group_called',
-  }, { enabled: canReadGroupCalls && !!costCenterId && callPeriodReady, refetchOnWindowFocus: true });
+  }, canReadGroupCalls && !!costCenterId);
 
   // ✅ تعبئة تلقائية عند القدوم من "تقرير تغطية المجموعات" برابط يحتوي معاملات جاهزة
   useEffect(() => {
@@ -402,9 +400,7 @@ export default function PayrollBatchCreateSimple() {
                     {group.name}
                   </span>
                   </label>
-                  {canReadGroupCalls && <GroupCallTimeField groupId={group.id} groupName={group.name}
-                    calls={groupCalls.data || []} startDate={periodStart} endDate={periodEnd}
-                    ready={callPeriodReady} loading={groupCalls.isFetching} failed={groupCalls.isError} />}
+                  {canReadGroupCalls && <DraftGroupTimes groupId={group.id} groupName={group.name} times={draftTimes} />}
                 </div>
               ))}
             </div>

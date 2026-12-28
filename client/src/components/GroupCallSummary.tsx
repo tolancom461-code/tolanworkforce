@@ -7,7 +7,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { trpc } from '@/lib/trpc';
 import type { GroupCallRoleCenter } from '@shared/groupCallCenterScope';
 
-type Row = { id: number; name: string; count: number; callTime: string | null };
+type Row = { id: number; name: string; count: number; callTime: string | null; departureTime: string | null };
 const brands = {
   tolan: { ink: '#392a49', accent: '#267968', shade: '#f1eef5', rule: '#39877b' },
   malqa: { ink: '#a2242b', accent: '#507716', shade: '#f5f5f4', rule: '#95c749' },
@@ -61,7 +61,7 @@ function issueLabel(timestamp: number) {
 // Measure elapsed time since the server response independently of the device's wall clock.
 const syncClock = (timestamp: number) => ({ timestamp, received: performance.now() });
 
-export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[], issued: string, ridesTime = '', gateTime = '') {
+export async function summaryImage(brand: GroupCallRoleCenter, date: string, rows: Row[], issued: string, ridesTime = '', gateTime = '', shopsTime = '') {
   const logo = new Image();
   logo.src = `/call-${brand}.jpg`;
   await Promise.all([logo.decode(), document.fonts.ready]);
@@ -72,7 +72,7 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   const stripTop = tableEnd + 20;
   const categories = groupCallCategories(brand, rows);
   const bottom = categories.length ? stripTop + 58 : tableEnd;
-  const footer = bottom + (brand === 'tolan' ? 176 : 102);
+  const footer = bottom + 176;
   const height = footer + 50;
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.ceil(1200 * scale);
@@ -102,21 +102,23 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   label(date.split('-').reverse().join('/'), 1042, 86, 225, 32, palette.ink, true);
   rect(32, 145, 1136, 4, palette.rule);
   rect(32, 165, 1136, 55, palette.ink);
-  label('المجموعة', 906, 192, 490, 26, '#fff', true);
-  label('عدد الحاضرين', 490, 192, 290, 26, '#fff', true);
-  label('وقت الاستدعاء', 184, 192, 280, 26, '#fff', true);
+  label('المجموعة', 968, 192, 380, 24, '#fff', true);
+  label('عدد الحاضرين', 666, 192, 188, 24, '#fff', true);
+  label('وقت الاستدعاء', 450, 192, 212, 24, '#fff', true);
+  label('وقت الخروج المتفق عليه', 184, 192, 284, 24, '#fff', true);
   const grid = '#c9ced6';
   let total = 0;
   rows.forEach((row, index) => {
     const y = 220 + index * rowHeight;
     if (index % 2) rect(32, y, 1136, rowHeight, palette.shade);
-    label(row.name, 906, y + 24, 492, 24);
-    label(String(row.count), 490, y + 24, 275, 27, palette.accent, true);
-    label(clock(row.callTime), 184, y + 24, 270, 23);
+    label(row.name, 968, y + 24, 380, 24);
+    label(String(row.count), 666, y + 24, 188, 27, palette.accent, true);
+    label(clock(row.callTime), 450, y + 24, 212, 23);
+    label(clock(row.departureTime), 184, y + 24, 284, 23);
     rect(32, y + rowHeight - 1, 1136, 1, grid);
     total += row.count;
   });
-  for (const x of [32, 336, 644, 1167]) rect(x, 165, 1, tableEnd - 165, grid);
+  for (const x of [32, 336, 564, 768, 1167]) rect(x, 165, 1, tableEnd - 165, grid);
 
   categories.forEach(({ name, count }, index) => {
     const cellWidth = 1136 / categories.length;
@@ -136,9 +138,9 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   label('إجمالي العمال', 676, bottom + 51, 180, 24, palette.ink, true);
   label(String(total), 490, bottom + 51, 145, 31, palette.accent, true);
   for (const offset of [18, 23, 82]) rect(414, bottom + offset, 152, 2, '#212121');
+  const y = bottom + 100;
+  rect(32, y, 1136, 58, palette.ink);
   if (brand === 'tolan') {
-    const y = bottom + 100;
-    rect(32, y, 1136, 58, palette.ink);
     for (const [left, title, value] of [
       [600, 'وقت إغلاق الألعاب', ridesTime],
       [32, 'وقت إغلاق البوابة الرئيسية', gateTime],
@@ -147,6 +149,10 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
       label(title, left + 390, y + 29, 330, 24, palette.ink, true);
       label(clock(value), left + 110, y + 29, 190, 27, palette.accent, true);
     }
+  } else {
+    rect(33, y + 1, 1134, 56, palette.shade);
+    label('وقت إغلاق المحلات', 720, y + 29, 270, 24, palette.ink, true);
+    label(clock(shopsTime), 490, y + 29, 180, 27, palette.accent, true);
   }
   rect(32, footer, 1136, 1, palette.rule + '66');
   const gray = '#666974';
@@ -163,9 +169,9 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
     canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG unavailable')), 'image/png'));
 }
 
-export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gateTime }: {
+export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gateTime, shopsTime }: {
   workDate: string; costCenterId: number; brand: GroupCallRoleCenter;
-  ridesTime?: string; gateTime?: string;
+  ridesTime?: string; gateTime?: string; shopsTime?: string;
 }) {
   const { t } = useLanguage();
   const copy = t.groupCallTimesPage;
@@ -181,7 +187,7 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
   const clockSample = serverClock.isFetchedAfterMount ? serverClock.data : undefined;
   const previewTime = clockSample && issueLabel(clockSample.timestamp);
   const [downloading, setDownloading] = useState(false);
-  const [preview, setPreview] = useState<{ rows: Row[]; url: string; ridesTime?: string; gateTime?: string }>();
+  const [preview, setPreview] = useState<{ rows: Row[]; url: string; ridesTime?: string; gateTime?: string; shopsTime?: string }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -189,22 +195,22 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
     let active = true;
     let url: string | undefined;
     setFailed(false);
-    summaryImage(brand, workDate, rows, previewTime, ridesTime, gateTime).then(blob => {
+    summaryImage(brand, workDate, rows, previewTime, ridesTime, gateTime, shopsTime).then(blob => {
       if (!active) return;
       url = URL.createObjectURL(blob);
-      setPreview({ rows, url, ridesTime, gateTime });
+      setPreview({ rows, url, ridesTime, gateTime, shopsTime });
     }).catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [brand, workDate, rows, ridesTime, gateTime, previewTime, attempt]);
+  }, [brand, workDate, rows, ridesTime, gateTime, shopsTime, previewTime, attempt]);
   async function download() {
     if (!clockSample || !rows || downloading) return;
     const issued = issueLabel(clockSample.timestamp + (performance.now() - clockSample.received));
     setDownloading(true);
     try {
-      const blob = await summaryImage(brand, workDate, rows, issued, ridesTime, gateTime);
+      const blob = await summaryImage(brand, workDate, rows, issued, ridesTime, gateTime, shopsTime);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = `${brand}-${workDate}.png`;
@@ -227,7 +233,7 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
     }}>{copy.retry}</Button>
   </div>;
   if (rows && !rows.length) return <p className="text-center">{copy.emptySummary}</p>;
-  if (!preview || preview.rows !== rows || preview.ridesTime !== ridesTime || preview.gateTime !== gateTime)
+  if (!preview || preview.rows !== rows || preview.ridesTime !== ridesTime || preview.gateTime !== gateTime || preview.shopsTime !== shopsTime)
     return <p role="status">{copy.loadingGroups}</p>;
   return <div className="space-y-3">
     <div className="flex justify-end">
@@ -237,16 +243,16 @@ export function GroupCallSummary({ workDate, costCenterId, brand, ridesTime, gat
       <img className="w-full min-w-[620px]" src={preview.url} alt={`${copy.summary} · ${copy[brand]} · ${workDate}`} />
     </div>
     <table className="sr-only" dir="rtl" lang="ar">
-      <thead><tr><th>المجموعة</th><th>عدد الحاضرين</th><th>وقت الاستدعاء</th></tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}><td>{row.name}</td><td>{row.count}</td><td>{clock(row.callTime)}</td></tr>)}</tbody>
+      <thead><tr><th>المجموعة</th><th>عدد الحاضرين</th><th>وقت الاستدعاء</th><th>وقت الخروج المتفق عليه</th></tr></thead>
+      <tbody>{rows.map(row => <tr key={row.id}><td>{row.name}</td><td>{row.count}</td><td>{clock(row.callTime)}</td><td>{clock(row.departureTime)}</td></tr>)}</tbody>
       <tfoot>
         {groupCallCategories(brand, rows).map(({ name, count }) =>
-          <tr key={name}><th>{name}</th><td>{count}</td><td /></tr>)}
-        <tr><th>إجمالي العمال</th><td>{rows.reduce((sum, row) => sum + row.count, 0)}</td><td /></tr>
-        {brand === 'tolan' && <>
-          <tr><th>وقت إغلاق الألعاب</th><td colSpan={2}>{clock(ridesTime || null)}</td></tr>
-          <tr><th>وقت إغلاق البوابة الرئيسية</th><td colSpan={2}>{clock(gateTime || null)}</td></tr>
-        </>}
+          <tr key={name}><th>{name}</th><td>{count}</td><td colSpan={2} /></tr>)}
+        <tr><th>إجمالي العمال</th><td>{rows.reduce((sum, row) => sum + row.count, 0)}</td><td colSpan={2} /></tr>
+        {brand === 'tolan' ? <>
+          <tr><th>وقت إغلاق الألعاب</th><td colSpan={3}>{clock(ridesTime || null)}</td></tr>
+          <tr><th>وقت إغلاق البوابة الرئيسية</th><td colSpan={3}>{clock(gateTime || null)}</td></tr>
+        </> : <tr><th>وقت إغلاق المحلات</th><td colSpan={3}>{clock(shopsTime || null)}</td></tr>}
       </tfoot>
     </table>
   </div>;

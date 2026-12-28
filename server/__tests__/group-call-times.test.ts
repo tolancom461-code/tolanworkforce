@@ -134,12 +134,15 @@ describe('group call summary', () => {
     scopedRows([], true, { id: 1, code: 'CC06', name: 'الملقا' });
     fixture.state.queue.push([{ workerId: 1, official: 11 }, { workerId: 2, official: 12 }]);
     expect(await getGroupCallSummary({ ...input, actorRole: 'supervisor_malqa', summaryPeriod }))
-      .toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
+      .toEqual([{ ...groupRows[0], callTime: null, departureTime: null, count: 1 }]);
     expect(readPresentWorkerIds).toHaveBeenLastCalledWith(expect.anything(), date, summaryPeriod);
   });
 
   it('counts workers once using destination, daily assignment, dated source or official group', async () => {
-    scopedRows([{ id: 11, at: '2026-12-10 01:09:00' }]);
+    scopedRows([
+      { id: 11, type: 'group_called', at: '2026-12-09 15:00:00' },
+      { id: 11, type: 'group_departure_agreed', at: '2026-12-10 01:09:00' },
+    ]);
     fixture.state.queue.push([
       { workerId: 1, official: 11, destination: 99 },
       { workerId: 2, official: 99, destination: 11, assigned: 99 },
@@ -149,8 +152,8 @@ describe('group call summary', () => {
       { workerId: 5, official: 12 },
     ]);
     expect(await getGroupCallSummary(input)).toEqual([
-      { ...groupRows[0], callTime: '01:09', count: 2 },
-      { ...groupRows[1], callTime: null, count: 2 },
+      { ...groupRows[0], callTime: '15:00', departureTime: '01:09', count: 2 },
+      { ...groupRows[1], callTime: null, departureTime: null, count: 2 },
     ]);
     expect(fixture.state.writes).toEqual([]);
   });
@@ -165,9 +168,9 @@ describe('group call summary', () => {
     ['supervisor_tolan', 'CC01', 'تولان'],
     ['supervisor_malqa', 'CC06', 'الملقا'],
   ])('only returns assigned groups for %s even when another group has attendance', async (actorRole, code, name) => {
-    scopedRows([], true, { id: 1, code, name });
+    scopedRows([{ id: 11, type: 'group_departure_agreed', at: '2026-12-09 23:15:00' }], true, { id: 1, code, name });
     fixture.state.queue.push([{ workerId: 1, official: 12 }, { workerId: 2, official: 12, destination: 11 }]);
-    expect(await getGroupCallSummary({ ...input, actorRole })).toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
+    expect(await getGroupCallSummary({ ...input, actorRole })).toEqual([{ ...groupRows[0], callTime: null, departureTime: '23:15', count: 1 }]);
     const query = fixture.state.queries.find(item => item.table === groups)!;
     const predicate = new MySqlDialect().sqlToQuery(query.where as never);
     expect(predicate.sql).toContain('`groups`.`id` in (?)');
@@ -175,9 +178,9 @@ describe('group call summary', () => {
   });
 
   it('omits a zero group even with a saved call time and full center access', async () => {
-    scopedRows([{ id: 12, at: '2026-12-09 15:00:00' }]);
+    scopedRows([{ id: 12, type: 'group_called', at: '2026-12-09 15:00:00' }]);
     fixture.state.queue.push([{ workerId: 1, official: 11 }]);
-    expect(await getGroupCallSummary(input)).toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
+    expect(await getGroupCallSummary(input)).toEqual([{ ...groupRows[0], callTime: null, departureTime: null, count: 1 }]);
   });
 
   it('rejects a Tolan supervisor requesting Malqa', async () => {

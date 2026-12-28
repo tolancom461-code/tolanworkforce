@@ -136,7 +136,7 @@ export default function GroupCallTimes() {
   const management = trpc.restaurants.groupCallTimeManagement.useQuery(
     { workDate, costCenterId: selectedCenterId },
     { enabled: contextReady, retry: false,
-      refetchInterval: activeTab === 'summary' && closingType === 'games_closed' ? 30000 : false },
+      refetchInterval: activeTab === 'summary' && closingType ? 30000 : false },
   );
   const savedClosingTime = (type: TolanClosingType) => attendanceTimeInput(
     management.data?.tolanClosingRecords?.find(record => record.eventType === type)?.eventAt);
@@ -420,12 +420,13 @@ export default function GroupCallTimes() {
       </TabsContent>}
       {canViewSummary && <TabsContent value="summary" className="mt-4">
         {!closingType ? <p className="py-6 text-center text-muted-foreground">{copy.summaryCenter}</p>
-          : closingType === 'games_closed' && management.isError
+          : management.isError
             ? <Button variant="outline" onClick={() => void management.refetch()}>{copy.summaryError} · {copy.retry}</Button>
-          : closingType === 'games_closed' && management.isLoading
+          : management.isLoading
             ? <p role="status">{copy.loadingGroups}</p>
           : contextReady && activeTab === 'summary' && <GroupCallSummary key={`${user?.id}-${selectedCenterId}-${workDate}`}
               ridesTime={savedClosingTime('rides_closed')} gateTime={savedClosingTime('main_gate_closed')}
+              shopsTime={closingType === 'restaurants_closed' ? attendanceTimeInput(closingRecord?.eventAt) : undefined}
               workDate={workDate} costCenterId={selectedCenterId} brand={closingType === 'games_closed' ? 'tolan' : 'malqa'} />}
       </TabsContent>}
     </Tabs>

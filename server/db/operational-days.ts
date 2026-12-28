@@ -838,12 +838,19 @@ export async function getGroupCallSummary(params: {
   const period = actorRole === 'supervisor_tolan' || actorRole === 'supervisor_malqa'
     ? params.summaryPeriod : undefined;
   const present = await readPresentWorkerIds(db.$client.promise(), workDate, period);
-  const calls = await db.select({ id: operationalDayEvents.groupId, at: operationalDayEvents.eventAt })
+  const timings = await db.select({ id: operationalDayEvents.groupId, at: operationalDayEvents.eventAt, type: operationalDayEvents.eventType })
     .from(operationalDayEvents).where(and(
       eq(operationalDayEvents.workDate, workDate), eq(operationalDayEvents.costCenterId, costCenterId),
-      eq(operationalDayEvents.eventType, 'group_called'), inArray(operationalDayEvents.groupId, visible.map(g => g.id)),
+      inArray(operationalDayEvents.eventType, ['group_called', 'group_departure_agreed']),
+      inArray(operationalDayEvents.groupId, visible.map(g => g.id)),
     ));
-  const times = new Map(calls.map(row => [row.id, groupCallTime(row.at)]));
+  const times = new Map<number, string | null>();
+  const departures = new Map<number, string | null>();
+  for (const row of timings) {
+    if (row.id == null) continue;
+    const target = row.type === 'group_departure_agreed' ? departures : times;
+    target.set(row.id, groupCallTime(row.at));
+  }
   // Resolve the destination before filtering by center, so incoming workers are included.
   const assignments = present.length ? await db.select({
     workerId: workers.id, official: workers.groupId, source: dailyWorkAssignments.sourceGroupId,
@@ -860,7 +867,7 @@ export async function getGroupCallSummary(params: {
   }
   return visible.flatMap(group => {
     const count = counts.get(group.id);
-    return count ? [{ ...group, callTime: times.get(group.id) ?? null, count }] : [];
+    return count ? [{ ...group, callTime: times.get(group.id) ?? null, departureTime: departures.get(group.id) ?? null, count }] : [];
   });
 }
 
